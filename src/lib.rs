@@ -11,6 +11,7 @@ pub mod panel;
 pub mod safety;
 pub mod automod;
 pub mod protection;
+pub mod staff;
 
 #[derive(Clone)]
 pub struct Data {

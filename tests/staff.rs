@@ -1,0 +1,179 @@
+use chrono::SubsecRound;
+use aio_bot::staff::store::*;
+use chrono::{Duration, Utc};
+use sqlx::PgPool;
+
+fn nf(name: &str) -> NewFile {
+    NewFile { name: name.into(), size: 10, content_type: Some("image/png".into()), dm: Some((1, 2, 3)) }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settings_defaults_and_save(pool: PgPool) {
+    let d = get_settings(&pool, 1).await.unwrap();
+    assert_eq!(d, StaffSettings::defaults(1));
+    assert!(!d.modmail_enabled && !d.appeals_enabled && d.presence_ok);
+    assert_eq!(d.standby_commands, ["warn", "timeout", "purge", "voice_mute", "voice_disconnect"]);
+    assert_eq!((d.standby_max_mins, d.appeal_cooldown_days), (180, 7));
+    let mut c = d.clone();
+    c.modmail_enabled = true;
+    c.modmail_channel = Some(5);
+    c.modmail_roles = vec![7, 8];
+    c.standby_commands = vec!["warn".into()];
+    c.presence_ok = false;
+    save_settings(&pool, &c).await.unwrap();
+    assert_eq!(get_settings(&pool, 1).await.unwrap(), c);
+    assert!(!get_settings(&pool, 2).await.unwrap().modmail_enabled);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn open_or_append_creates_then_appends(pool: PgPool) {
+    let (t, created) = open_or_append(&pool, 1, 42, "hi", &[nf("a.png")]).await.unwrap();
+    assert!(created);
+    assert_eq!((t.number, t.status.as_str(), t.kind.as_str()), (1, "waiting", "ticket"));
+    let (t2, created2) = open_or_append(&pool, 1, 42, "again", &[]).await.unwrap();
+    assert!(!created2);
+    assert_eq!(t2.number, 1);
+    let m = messages(&pool, 1, 1).await.unwrap();
+    assert_eq!(m.len(), 2);
+    assert_eq!(m[0].1.len(), 1);
+    assert_eq!(m[0].1[0].dm, Some((1, 2, 3)));
+    assert_eq!(files(&pool, 1, 1).await.unwrap().len(), 1);
+    let (g, n, f) = file(&pool, m[0].1[0].id).await.unwrap().unwrap();
+    assert_eq!((g, n, f.name.as_str()), (1, 1, "a.png"));
+    assert_eq!(open_ticket_for(&pool, 1, 42).await.unwrap().unwrap().number, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn open_or_append_is_single_ticket(pool: PgPool) {
+    let (a, b) = tokio::join!(open_or_append(&pool, 1, 42, "x", &[]), open_or_append(&pool, 1, 42, "y", &[]));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.0.number, b.0.number);
+    assert_ne!(a.1, b.1);
+    assert_eq!(history(&pool, 1, 42).await.unwrap().len(), 1);
+    assert_eq!(messages(&pool, 1, a.0.number).await.unwrap().len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn close_sets_purge_and_is_once(pool: PgPool) {
+    let (t, _) = open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
+    let now = Utc::now();
+    let c = close(&pool, 1, t.number, 9, TicketStatus::Closed, now).await.unwrap().unwrap();
+    assert_eq!(c.status, "closed");
+    assert_eq!(c.closed_by, Some(9));
+    assert_eq!(c.purge_at.unwrap(), c.closed_at.unwrap() + Duration::days(30));
+    assert!(close(&pool, 1, t.number, 9, TicketStatus::Closed, now).await.unwrap().is_none());
+    assert!(open_ticket_for(&pool, 1, 42).await.unwrap().is_none());
+    let (n, created) = open_or_append(&pool, 1, 42, "new", &[]).await.unwrap();
+    assert!(created && n.number == 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn preserve_and_unpreserve(pool: PgPool) {
+    let (t, _) = open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
+    let now = Utc::now();
+    close(&pool, 1, t.number, 9, TicketStatus::Closed, now).await.unwrap();
+    set_preserved(&pool, 1, t.number, true, now).await.unwrap();
+    let p = ticket(&pool, 1, t.number).await.unwrap().unwrap();
+    assert!(p.preserved && p.purge_at.is_none());
+    let later = (now + Duration::days(5)).trunc_subsecs(6); // Postgres keeps microseconds
+    set_preserved(&pool, 1, t.number, false, later).await.unwrap();
+    let p = ticket(&pool, 1, t.number).await.unwrap().unwrap();
+    assert!(!p.preserved);
+    assert_eq!(p.purge_at.unwrap(), later + Duration::days(30));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn purge_due_deletes_only_due_unpreserved(pool: PgPool) {
+    let now = Utc::now();
+    let long_ago = now - Duration::days(60);
+    let mut nums = vec![];
+    for m in [1, 2, 3] {
+        let (t, _) = open_or_append(&pool, 1, m, "x", &[nf("f")]).await.unwrap();
+        nums.push(t.number);
+    }
+    close(&pool, 1, nums[0], 9, TicketStatus::Closed, long_ago).await.unwrap(); // due
+    close(&pool, 1, nums[1], 9, TicketStatus::Closed, long_ago).await.unwrap();
+    set_preserved(&pool, 1, nums[1], true, now).await.unwrap(); // preserved
+    close(&pool, 1, nums[2], 9, TicketStatus::Closed, now).await.unwrap(); // not due
+    sqlx::query("INSERT INTO handoff_notes (guild_id, id, text, author_id, resolved_by, resolved_at) VALUES (1,1,'old',1,1,$1),(1,2,'fresh',1,1,$2),(1,3,'open',1,NULL,NULL)")
+        .bind(long_ago).bind(now).execute(&pool).await.unwrap();
+    assert_eq!(purge_due(&pool, now).await.unwrap(), 1);
+    assert!(ticket(&pool, 1, nums[0]).await.unwrap().is_none());
+    assert!(messages(&pool, 1, nums[0]).await.unwrap().is_empty());
+    assert!(files(&pool, 1, nums[0]).await.unwrap().is_empty());
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM ticket_files").fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 2);
+    assert!(ticket(&pool, 1, nums[1]).await.unwrap().is_some());
+    assert!(ticket(&pool, 1, nums[2]).await.unwrap().is_some());
+    let notes: i64 = sqlx::query_scalar("SELECT count(*) FROM handoff_notes").fetch_one(&pool).await.unwrap();
+    assert_eq!(notes, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn appeal_is_separate_from_open_ticket(pool: PgPool) {
+    open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
+    let a = create_appeal(&pool, 1, 42, 7, "answers").await.unwrap();
+    assert_eq!((a.kind.as_str(), a.case_number, a.status.as_str()), ("appeal", Some(7), "waiting"));
+    assert_eq!(history(&pool, 1, 42).await.unwrap().len(), 2);
+    assert_eq!(waiting(&pool, 1).await.unwrap().len(), 2);
+    assert_eq!(pending_appeal(&pool, 1, 7).await.unwrap().unwrap().number, a.number);
+    assert_eq!(open_ticket_for(&pool, 1, 42).await.unwrap().unwrap().kind, "ticket");
+    assert!(last_denial(&pool, 1, 7).await.unwrap().is_none());
+    let now = Utc::now();
+    close(&pool, 1, a.number, 9, TicketStatus::Denied, now).await.unwrap();
+    deny_appeal(&pool, 1, 7, now).await.unwrap();
+    assert!(pending_appeal(&pool, 1, 7).await.unwrap().is_none());
+    assert!(last_denial(&pool, 1, 7).await.unwrap().is_some());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn snippets_cap_25(pool: PgPool) {
+    for i in 0..25 {
+        snippet_set(&pool, 1, &format!("s{i}"), "b").await.unwrap().unwrap();
+    }
+    assert!(snippet_set(&pool, 1, "extra", "b").await.unwrap().is_err());
+    snippet_set(&pool, 1, "s3", "new").await.unwrap().unwrap(); // edit allowed
+    snippet_set(&pool, 2, "extra", "b").await.unwrap().unwrap(); // other guild
+    let all = snippets(&pool, 1).await.unwrap();
+    assert_eq!(all.len(), 25);
+    assert!(all.contains(&("s3".to_string(), "new".to_string())));
+    snippet_remove(&pool, 1, "s3").await.unwrap();
+    snippet_set(&pool, 1, "extra", "b").await.unwrap().unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn block_notified_once(pool: PgPool) {
+    assert_eq!(blocked(&pool, 1, 5).await.unwrap(), None);
+    assert!(block(&pool, 1, 5).await.unwrap());
+    assert!(!block(&pool, 1, 5).await.unwrap());
+    assert_eq!(blocked(&pool, 1, 5).await.unwrap(), Some(false));
+    mark_block_notified(&pool, 1, 5).await.unwrap();
+    assert_eq!(blocked(&pool, 1, 5).await.unwrap(), Some(true));
+    assert!(unblock(&pool, 1, 5).await.unwrap());
+    assert!(!unblock(&pool, 1, 5).await.unwrap());
+    assert_eq!(blocked(&pool, 1, 5).await.unwrap(), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn menu_set_returns_old(pool: PgPool) {
+    open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
+    assert_eq!(menu_set(&pool, 1, 1, 9, 100, 200).await.unwrap(), None);
+    assert_eq!(menu_set(&pool, 1, 1, 9, 101, 201).await.unwrap(), Some((100, 200)));
+    menu_remove(&pool, 1, 1, 9).await.unwrap();
+    assert_eq!(menu_set(&pool, 1, 1, 9, 102, 202).await.unwrap(), None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn setters_and_channel_lookup(pool: PgPool) {
+    let (t, _) = open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
+    set_open(&pool, 1, t.number, 9, 555).await.unwrap();
+    set_card(&pool, 1, t.number, 6, 7).await.unwrap();
+    set_sticky(&pool, 1, t.number, Some(8)).await.unwrap();
+    let o = ticket_by_channel(&pool, 555).await.unwrap().unwrap();
+    assert_eq!((o.status.as_str(), o.opened_by, o.card_channel, o.card_message, o.sticky_message), ("open", Some(9), Some(6), Some(7), Some(8)));
+    set_assigned(&pool, 1, t.number, 10).await.unwrap();
+    assert_eq!(ticket(&pool, 1, t.number).await.unwrap().unwrap().opened_by, Some(10));
+    assert_eq!(TicketStatus::parse("accepted"), Some(TicketStatus::Accepted));
+    assert_eq!(TicketKind::parse("appeal"), Some(TicketKind::Appeal));
+    add_message(&pool, 1, t.number, 9, MsgKind::Internal, "note", &[]).await.unwrap();
+}
