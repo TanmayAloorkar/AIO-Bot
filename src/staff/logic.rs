@@ -94,6 +94,7 @@ pub fn is_substaff_only(m: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings)
     holds(m, &ss.substaff_roles) && !is_admin(m) && !holds(m, &gs.mod_roles)
 }
 
+/// Callers must pass the effective timeout seconds for `Timeout`; `None` means the command is not a timeout.
 pub fn standby_allows(cmd: StandbyCmd, allowed: &[String], active: bool, timeout_secs: Option<i64>) -> bool {
     active
         && allowed.iter().any(|a| a == cmd.token())
@@ -192,24 +193,27 @@ fn ago(from: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
-fn members(list: &[(i64, Option<String>)], with_note: bool) -> String {
+fn members(list: &[(i64, Option<String>)]) -> String {
     if list.is_empty() {
         return "none".into();
     }
     list.iter()
         .map(|(u, n)| match n {
-            Some(n) if with_note => format!("<@{u}> ({n})"),
-            _ => format!("<@{u}>"),
+            Some(n) => format!("<@{u}> \"{n}\""),
+            None => format!("<@{u}>"),
         })
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(" · ")
 }
 
 pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
     let mut s = vec![
-        format!("**Available**\n{}", members(&d.available, false)),
-        format!("**Busy**\n{}", members(&d.busy, true)),
-        format!("**Unavailable**\n{}", members(&d.unavailable, true)),
+        format!("**🟢 Available**
+{}", members(&d.available)),
+        format!("**🟡 Busy**
+{}", members(&d.busy)),
+        format!("**⚫ Unavailable**
+{}", members(&d.unavailable)),
     ];
     let standby = if d.standby.is_empty() {
         "none".into()
@@ -217,32 +221,43 @@ pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
         d.standby
             .iter()
             .map(|(u, ends, why)| {
-                let why = why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
-                format!("<@{u}> until <t:{}:t>{why}", ends.timestamp())
+                let why = why.as_ref().map(|w| format!(" · \"{w}\"")).unwrap_or_default();
+                format!("<@{u}> · ends <t:{}:R>{why}", ends.timestamp())
             })
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("
+")
     };
-    s.push(format!("**On standby**\n{standby}"));
-    let mut waiting = format!("{} ticket(s), {} appeal(s)", d.waiting_tickets, d.waiting_appeals);
+    s.push(format!("**⏱️ On Standby**
+{standby}"));
+    let mut waiting = format!("{} modmail · {} appeal", d.waiting_tickets, d.waiting_appeals);
     if let Some((url, at)) = &d.oldest {
-        waiting += &format!("\nOldest: [waiting {}]({url})", ago(*at, now).replace(" ago", ""));
+        waiting += &format!(" · oldest [{}]({url})", ago(*at, now).replace(" ago", ""));
     }
-    s.push(format!("**Waiting**\n{waiting}"));
-    if !d.notes.is_empty() {
+    s.push(format!("**📬 Waiting**
+{waiting}"));
+    let notes = if d.notes.is_empty() {
+        "none".into()
+    } else {
         let mut lines: Vec<String> = d
             .notes
             .iter()
             .take(BOARD_NOTES)
-            .map(|(_, text, by, at)| format!("- {text} (<@{by}>, {})", ago(*at, now)))
+            .map(|(id, text, by, at)| format!("**#{id}** {text} (<@{by}>, {})", ago(*at, now)))
             .collect();
         let hidden = d.notes_total.saturating_sub(lines.len());
         if hidden > 0 {
             lines.push(format!("...and {hidden} more"));
         }
-        s.push(format!("**Handoff notes**\n{}", lines.join("\n")));
-    }
-    ("Staff board".into(), s.join("\n\n"))
+        lines.join("
+")
+    };
+    s.push(format!("**📝 Handoff notes ({} open)**
+{notes}", d.notes_total));
+    s.push(format!("Updated <t:{}:R>", now.timestamp()));
+    ("Staff status".into(), s.join("
+
+"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,7 +411,8 @@ mod tests {
     fn board_render() {
         let n = now();
         let d = BoardData {
-            available: vec![(1, None)],
+            available: vec![(1, Some("till 11pm".into()))],
+            standby: vec![(5, n + Duration::minutes(42), Some("spam".into()))],
             unavailable: vec![(2, Some("sick".into()))],
             notes: (1..=7).rev().map(|i| (i, format!("note{i}"), 9, n)).collect(),
             notes_total: 7,
@@ -404,8 +420,15 @@ mod tests {
             ..Default::default()
         };
         let (title, desc) = render_board(&d, n);
-        assert_eq!(title, "Staff board");
-        assert!(desc.contains("<@2> (sick)"));
+        assert_eq!(title, "Staff status");
+        for h in ["🟢 Available", "🟡 Busy", "⚫ Unavailable", "⏱️ On Standby", "📬 Waiting", "📝 Handoff notes (7 open)"] {
+            assert!(desc.contains(h), "{h}");
+        }
+        assert!(desc.contains("<@2> \"sick\""));
+        assert!(desc.contains("<@1> \"till 11pm\""));
+        assert!(desc.contains(&format!("<@5> · ends <t:{}:R> · \"spam\"", (n + Duration::minutes(42)).timestamp())));
+        assert!(desc.contains("**#7** note7 (<@9>, just now)"));
+        assert!(desc.ends_with(&format!("Updated <t:{}:R>", n.timestamp())));
         assert!(desc.contains("note7") && desc.contains("note3"));
         assert!(!desc.contains("note2") && !desc.contains("note1"));
         assert!(desc.contains("...and 2 more"));
