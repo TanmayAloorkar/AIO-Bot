@@ -67,7 +67,7 @@ const STYLE: &str = "body{background:#313338;color:#dbdee1;font-family:sans-seri
 .who{font-weight:600}.when{color:#949ba4;font-size:12px;margin-left:8px}\
 .tag{color:#949ba4;font-size:12px;margin-left:8px}\
 .internal .body{background:#2b2d31;border-left:3px solid #f0b232;padding:6px 8px}\
-.body{overflow-wrap:anywhere}\
+.body{overflow-wrap:anywhere;white-space:pre-wrap}\
 .file{display:inline-block;background:#2b2d31;border:1px solid #3f4147;border-radius:4px;padding:4px 8px;margin:6px 6px 0 0;font-size:13px}";
 
 pub fn render(
@@ -76,17 +76,18 @@ pub fn render(
     names: &HashMap<i64, String>,
     msgs: &[(TicketMessage, Vec<StoredFile>)],
 ) -> String {
-    let closed = t.closed_at.map_or("still open".to_string(), time);
+    let closed = match t.closed_at {
+        Some(at) => format!("Closed by: {} · {}", escape(&by(names, t.closed_by)), time(at)),
+        None => "Closed: still open".to_string(),
+    };
     let mut h = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Modmail #{n}</title><style>{STYLE}</style></head><body>\
          <div class=\"head\"><h1>Modmail #{n}</h1>\
-         <div>Member: {m}</div><div>Opened by: {ob} · {oa}</div><div>Closed by: {cb} · {ca}</div></div>",
+         <div>Member: {m}</div><div>Opened by: {ob} · {oa}</div><div>{closed}</div></div>",
         n = t.number,
         m = escape(member_name),
         ob = escape(&by(names, t.opened_by)),
         oa = time(t.created_at),
-        cb = escape(&by(names, t.closed_by)),
-        ca = closed,
     );
     for (m, files) in msgs {
         let name = name_of(names, m.author_id);
@@ -107,8 +108,9 @@ pub fn render(
         if !marker.is_empty() {
             h.push_str(&format!("<span class=\"tag\">{}</span>", escape(&marker)));
         }
-        h.push_str(&format!("<div class=\"body\">{}</div>", escape(&m.content).replace('\n', "<br>")));
+        h.push_str(&format!("<div class=\"body\">{}</div>", escape(&m.content.replace('\r', "")).replace('\n', "<br>")));
         for f in files {
+            // store rule: dm None means an internal file that is not kept
             let kept = if f.dm.is_none() { " · not kept" } else { "" };
             h.push_str(&format!(
                 "<span class=\"file\">{} · {}{}</span>",
@@ -169,8 +171,13 @@ mod tests {
     #[test]
     fn transcript_escapes_html() {
         let names = HashMap::from([(9, "</div>&".to_string())]);
-        let m = msg(MsgKind::Reply, 9, "<script>alert(1)</script>");
-        let out = render(&ticket(), "Riya", &names, &[(m, vec![])]);
+        let m = msg(MsgKind::Reply, 9, "<script>alert(1)</script> \" '");
+        let mut f = file(Some((1, 2, 3)));
+        f.name = "<b>\".txt".into();
+        let out = render(&ticket(), "<i>Riya", &names, &[(m, vec![f])]);
+        assert!(out.contains("&lt;i&gt;Riya"));
+        assert!(out.contains("&lt;b&gt;&quot;.txt"));
+        assert!(out.contains("&quot; &#39;"));
         assert!(!out.contains("<script"));
         assert!(out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
         assert!(out.contains("&lt;/div&gt;&amp;"));
@@ -191,12 +198,38 @@ mod tests {
             (msg(MsgKind::Internal, 9, "c"), vec![file(None)]),
         ];
         let out = render(&ticket(), "Riya", &names, &msgs);
-        assert!(out.contains("sent to member"));
-        assert!(out.contains("sent anonymously as Staff · by Sam"));
-        assert!(out.contains("internal"));
+        assert!(out.contains("<span class=\"tag\">sent to member</span>"));
+        assert!(out.contains("<span class=\"tag\">sent anonymously as Staff · by Sam</span>"));
+        assert!(out.contains("<span class=\"tag\">internal</span>"));
+        let plain = render(&ticket(), "R", &names, &[(msg(MsgKind::Member, 7, "hi"), vec![])]);
+        assert!(!plain.contains("class=\"tag\""));
         assert!(out.contains("log.txt · 1.5 KB · not kept"));
         assert!(out.contains("Closed by: unknown"));
         assert!(out.contains("Opened by: User 7"));
+    }
+
+    #[test]
+    fn not_kept_follows_dm() {
+        let m = || msg(MsgKind::Reply, 9, "x");
+        let kept = render(&ticket(), "R", &HashMap::new(), &[(m(), vec![file(Some((1, 2, 3)))])]);
+        assert!(!kept.contains("not kept"));
+        let gone = render(&ticket(), "R", &HashMap::new(), &[(m(), vec![file(None)])]);
+        assert!(gone.contains("not kept"));
+    }
+
+    #[test]
+    fn open_ticket_header() {
+        let mut t = ticket();
+        t.closed_at = None;
+        let out = render(&t, "R", &HashMap::new(), &[]);
+        assert!(out.contains("Closed: still open"));
+        assert!(!out.contains("Closed by"));
+    }
+
+    #[test]
+    fn crlf_normalized() {
+        let out = render(&ticket(), "R", &HashMap::new(), &[(msg(MsgKind::Member, 7, "a\r\nb"), vec![])]);
+        assert!(out.contains("a<br>b"));
     }
 
     #[test]
