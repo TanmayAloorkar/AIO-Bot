@@ -1,0 +1,420 @@
+//! Pure staff rules: appeal eligibility, standby limits, permissions, board text.
+
+use crate::moderation::cases::{Case, CaseKind};
+use crate::moderation::perms::{can_moderate, MemberFacts};
+use crate::settings::GuildSettings;
+use crate::staff::store::StaffSettings;
+use chrono::{DateTime, Duration, Utc};
+use poise::serenity_prelude::Permissions;
+
+pub const RETENTION_DAYS: i64 = 30;
+pub const KICK_APPEAL_DAYS: i64 = 30;
+pub const STANDBY_TIMEOUT_CAP_SECS: i64 = 3600;
+pub const EXTEND_MINS: i64 = 30;
+pub const WARN_BEFORE_MINS: i64 = 5;
+pub const OFFLINE_MINS: i64 = 15;
+pub const NOTE_MAX: usize = 60;
+pub const HANDOFF_MAX: usize = 500;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppealCandidate {
+    pub case_number: i32,
+    pub kind: CaseKind,
+    pub created_at: DateTime<Utc>,
+    pub reason: Option<String>,
+}
+
+pub fn appealable(
+    cases: &[Case],
+    now: DateTime<Utc>,
+    still_banned: bool,
+    timed_out_until: Option<DateTime<Utc>>,
+    pending: &[i32],
+    denials: &[(i32, DateTime<Utc>)],
+    cooldown_days: i32,
+) -> Vec<AppealCandidate> {
+    let live = || cases.iter().filter(|c| c.removed_at.is_none());
+    let newest_timeout = live().filter(|c| c.kind == CaseKind::Timeout).map(|c| c.created_at).max();
+    let cooldown = Duration::days(cooldown_days as i64);
+    let mut out: Vec<AppealCandidate> = live()
+        .filter(|c| !pending.contains(&c.case_number))
+        .filter(|c| !denials.iter().any(|(n, at)| *n == c.case_number && *at > now - cooldown))
+        .filter(|c| match c.kind {
+            CaseKind::Ban | CaseKind::Tempban => still_banned,
+            CaseKind::Kick => c.created_at > now - Duration::days(KICK_APPEAL_DAYS),
+            CaseKind::Timeout => Some(c.created_at) == newest_timeout && timed_out_until.is_some_and(|u| u > now),
+            _ => false,
+        })
+        .map(|c| AppealCandidate { case_number: c.case_number, kind: c.kind, created_at: c.created_at, reason: c.reason.clone() })
+        .collect();
+    out.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandbyCmd { Warn, Timeout, Untimeout, Kick, Ban, Tempban, Unban, Purge, VoiceMute, VoiceDisconnect, VoiceMove, Nick }
+
+impl StandbyCmd {
+    pub const ALL: [StandbyCmd; 12] = [
+        Self::Warn, Self::Timeout, Self::Untimeout, Self::Kick, Self::Ban, Self::Tempban,
+        Self::Unban, Self::Purge, Self::VoiceMute, Self::VoiceDisconnect, Self::VoiceMove, Self::Nick,
+    ];
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Warn => "warn",
+            Self::Timeout => "timeout",
+            Self::Untimeout => "untimeout",
+            Self::Kick => "kick",
+            Self::Ban => "ban",
+            Self::Tempban => "tempban",
+            Self::Unban => "unban",
+            Self::Purge => "purge",
+            Self::VoiceMute => "voice_mute",
+            Self::VoiceDisconnect => "voice_disconnect",
+            Self::VoiceMove => "voice_move",
+            Self::Nick => "nick",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.token() == s)
+    }
+}
+
+fn is_admin(m: &MemberFacts) -> bool {
+    m.is_owner || m.permissions.contains(Permissions::ADMINISTRATOR)
+}
+
+fn holds(m: &MemberFacts, roles: &[i64]) -> bool {
+    m.role_ids.iter().any(|r| roles.contains(&(*r as i64)))
+}
+
+pub fn is_substaff_only(m: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings) -> bool {
+    holds(m, &ss.substaff_roles) && !is_admin(m) && !holds(m, &gs.mod_roles)
+}
+
+pub fn standby_allows(cmd: StandbyCmd, allowed: &[String], active: bool, timeout_secs: Option<i64>) -> bool {
+    active
+        && allowed.iter().any(|a| a == cmd.token())
+        && (cmd != StandbyCmd::Timeout || timeout_secs.is_none_or(|s| s <= STANDBY_TIMEOUT_CAP_SECS))
+}
+
+/// `None` when the extension would pass the session cap.
+pub fn extend_to(started: DateTime<Utc>, ends: DateTime<Utc>, max_mins: i32) -> Option<DateTime<Utc>> {
+    let next = ends + Duration::minutes(EXTEND_MINS);
+    (next <= started + Duration::minutes(max_mins as i64)).then_some(next)
+}
+
+pub fn can_handle_modmail(m: &MemberFacts, ss: &StaffSettings) -> bool {
+    is_admin(m) || holds(m, &ss.modmail_roles)
+}
+
+pub fn can_view_ticket(m: &MemberFacts, ss: &StaffSettings, assigned: Option<i64>) -> bool {
+    can_handle_modmail(m, ss) || assigned == Some(m.user_id as i64)
+}
+
+pub fn can_decide_appeal(m: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, kind: CaseKind) -> bool {
+    let required = match kind {
+        CaseKind::Ban | CaseKind::Tempban => Permissions::BAN_MEMBERS,
+        CaseKind::Kick => Permissions::KICK_MEMBERS,
+        _ => Permissions::MODERATE_MEMBERS,
+    };
+    can_handle_modmail(m, ss) && !is_substaff_only(m, gs, ss) && can_moderate(m, gs, required)
+}
+
+pub fn is_staff(m: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings) -> bool {
+    is_admin(m) || holds(m, &gs.mod_roles) || holds(m, &ss.substaff_roles)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience { Modmail, Staff }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ping { Users(Vec<i64>), Roles(Vec<i64>) }
+
+pub fn ping_targets(available: &[(i64, Vec<i64>)], audience: Audience, ss: &StaffSettings, gs: &GuildSettings) -> Ping {
+    let users: Vec<i64> = available
+        .iter()
+        .filter(|(_, roles)| audience == Audience::Staff || roles.iter().any(|r| ss.modmail_roles.contains(r)))
+        .map(|(u, _)| *u)
+        .collect();
+    if !users.is_empty() {
+        return Ping::Users(users);
+    }
+    Ping::Roles(match audience {
+        Audience::Modmail => ss.modmail_roles.clone(),
+        Audience::Staff => gs.mod_roles.clone(),
+    })
+}
+
+/// `(start, end, has_prev, has_next)` for a zero-based page.
+pub fn page(items_len: usize, page: usize, per: usize) -> (usize, usize, bool, bool) {
+    let start = (page * per).min(items_len);
+    let end = (start + per).min(items_len);
+    (start, end, page > 0, end < items_len)
+}
+
+pub fn upload_limit(premium_tier: u8) -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    match premium_tier {
+        0 | 1 => 10 * MIB,
+        2 => 50 * MIB,
+        _ => 100 * MIB,
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BoardData {
+    pub available: Vec<(i64, Option<String>)>,
+    pub busy: Vec<(i64, Option<String>)>,
+    pub unavailable: Vec<(i64, Option<String>)>,
+    /// (user, ends_at, reason)
+    pub standby: Vec<(i64, DateTime<Utc>, Option<String>)>,
+    pub waiting_tickets: usize,
+    pub waiting_appeals: usize,
+    /// Link to the oldest waiting card and when it was opened.
+    pub oldest: Option<(String, DateTime<Utc>)>,
+    /// (id, text, author, created_at), newest first.
+    pub notes: Vec<(i64, String, i64, DateTime<Utc>)>,
+    pub notes_total: usize,
+}
+
+const BOARD_NOTES: usize = 5;
+
+fn ago(from: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let m = (now - from).num_minutes().max(0);
+    match m {
+        0 => "just now".into(),
+        1..=59 => format!("{m}m ago"),
+        60..=1439 => format!("{}h ago", m / 60),
+        _ => format!("{}d ago", m / 1440),
+    }
+}
+
+fn members(list: &[(i64, Option<String>)], with_note: bool) -> String {
+    if list.is_empty() {
+        return "none".into();
+    }
+    list.iter()
+        .map(|(u, n)| match n {
+            Some(n) if with_note => format!("<@{u}> ({n})"),
+            _ => format!("<@{u}>"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
+    let mut s = vec![
+        format!("**Available**\n{}", members(&d.available, false)),
+        format!("**Busy**\n{}", members(&d.busy, true)),
+        format!("**Unavailable**\n{}", members(&d.unavailable, true)),
+    ];
+    let standby = if d.standby.is_empty() {
+        "none".into()
+    } else {
+        d.standby
+            .iter()
+            .map(|(u, ends, why)| {
+                let why = why.as_ref().map(|w| format!(" ({w})")).unwrap_or_default();
+                format!("<@{u}> until <t:{}:t>{why}", ends.timestamp())
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    s.push(format!("**On standby**\n{standby}"));
+    let mut waiting = format!("{} ticket(s), {} appeal(s)", d.waiting_tickets, d.waiting_appeals);
+    if let Some((url, at)) = &d.oldest {
+        waiting += &format!("\nOldest: [waiting {}]({url})", ago(*at, now).replace(" ago", ""));
+    }
+    s.push(format!("**Waiting**\n{waiting}"));
+    if !d.notes.is_empty() {
+        let mut lines: Vec<String> = d
+            .notes
+            .iter()
+            .take(BOARD_NOTES)
+            .map(|(_, text, by, at)| format!("- {text} (<@{by}>, {})", ago(*at, now)))
+            .collect();
+        let hidden = d.notes_total.saturating_sub(lines.len());
+        if hidden > 0 {
+            lines.push(format!("...and {hidden} more"));
+        }
+        s.push(format!("**Handoff notes**\n{}", lines.join("\n")));
+    }
+    ("Staff board".into(), s.join("\n\n"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardOutcome { Edited, NeedsRepost }
+
+pub fn board_outcome(edit_err_is_unknown_message: bool) -> BoardOutcome {
+    if edit_err_is_unknown_message { BoardOutcome::NeedsRepost } else { BoardOutcome::Edited }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::moderation::cases::Actor;
+    use chrono::TimeZone;
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, 8, 12, 0, 0).unwrap()
+    }
+    fn days(d: i64) -> Duration {
+        Duration::days(d)
+    }
+    fn case(n: i32, kind: CaseKind, age: Duration) -> Case {
+        Case {
+            guild_id: 1,
+            case_number: n,
+            kind,
+            target_id: 2,
+            actor: Actor::System,
+            reason: None,
+            duration_secs: None,
+            created_at: now() - age,
+            expires_at: None,
+            dm_failed: false,
+            removed_at: None,
+            removed_by: None,
+        }
+    }
+    fn nums(v: &[AppealCandidate]) -> Vec<i32> {
+        v.iter().map(|c| c.case_number).collect()
+    }
+    fn mf(id: u64, roles: &[u64], perms: Permissions, owner: bool) -> MemberFacts {
+        MemberFacts { user_id: id, is_owner: owner, permissions: perms, role_ids: roles.to_vec(), top_role_position: 1 }
+    }
+    fn settings() -> (GuildSettings, StaffSettings) {
+        let mut gs = GuildSettings::defaults(1);
+        gs.mod_roles = vec![10];
+        let mut ss = StaffSettings::defaults(1);
+        ss.modmail_roles = vec![20];
+        ss.substaff_roles = vec![30];
+        (gs, ss)
+    }
+
+    #[test]
+    fn appealable_rules() {
+        let n = now();
+        let mut removed = case(1, CaseKind::Ban, days(1));
+        removed.removed_at = Some(n);
+        let cases = vec![
+            removed,
+            case(2, CaseKind::Ban, days(2)),
+            case(3, CaseKind::Warn, days(1)),
+            case(4, CaseKind::Kick, days(5)),
+            case(5, CaseKind::Kick, days(40)),
+            case(6, CaseKind::Timeout, days(9)),
+            case(7, CaseKind::Timeout, days(3)),
+            case(8, CaseKind::Tempban, days(4)),
+            case(9, CaseKind::Kick, days(6)),
+            case(10, CaseKind::Kick, days(7)),
+        ];
+        let until = Some(n + Duration::hours(1));
+        let got = appealable(&cases, n, true, until, &[9], &[(10, n - days(2)), (4, n - days(8))], 7);
+        // 1 removed, 3 warn, 5 old kick, 6 older timeout, 9 pending, 10 denied 2d ago < 7d cooldown
+        assert_eq!(nums(&got), vec![2, 7, 8, 4]);
+        // not banned: ban/tempban gone; timeout expired: gone
+        let got = appealable(&cases, n, false, None, &[], &[], 7);
+        assert_eq!(nums(&got), vec![4, 9, 10]);
+    }
+
+    #[test]
+    fn standby_allows_cap() {
+        let (_, ss) = settings();
+        let a = &ss.standby_commands;
+        assert!(standby_allows(StandbyCmd::Timeout, a, true, Some(3600)));
+        assert!(!standby_allows(StandbyCmd::Timeout, a, true, Some(3601)));
+        assert!(!standby_allows(StandbyCmd::Warn, a, false, None));
+        assert!(!standby_allows(StandbyCmd::Kick, a, true, None));
+        assert_eq!(StandbyCmd::parse("voice_mute"), Some(StandbyCmd::VoiceMute));
+        assert!(StandbyCmd::ALL.iter().all(|c| StandbyCmd::parse(c.token()) == Some(*c)));
+    }
+
+    #[test]
+    fn substaff_only_cases() {
+        let (gs, ss) = settings();
+        let none = Permissions::empty();
+        assert!(!is_substaff_only(&mf(1, &[30, 10], none, false), &gs, &ss));
+        assert!(!is_substaff_only(&mf(1, &[30], Permissions::ADMINISTRATOR, false), &gs, &ss));
+        assert!(is_substaff_only(&mf(1, &[30], none, false), &gs, &ss));
+    }
+
+    #[test]
+    fn extend_cap() {
+        let s = now();
+        let m = |x| s + Duration::minutes(x);
+        assert_eq!(extend_to(s, m(150), 180), Some(m(180)));
+        assert_eq!(extend_to(s, m(160), 180), None);
+    }
+
+    #[test]
+    fn view_and_decide() {
+        let (gs, ss) = settings();
+        let none = Permissions::empty();
+        assert!(can_view_ticket(&mf(5, &[], none, false), &ss, Some(5)));
+        assert!(can_view_ticket(&mf(6, &[20], none, false), &ss, None));
+        assert!(!can_view_ticket(&mf(7, &[], none, false), &ss, Some(5)));
+        assert!(!can_decide_appeal(&mf(8, &[30, 20], Permissions::BAN_MEMBERS, false), &gs, &ss, CaseKind::Ban));
+        assert!(can_decide_appeal(&mf(9, &[10, 20], Permissions::BAN_MEMBERS, false), &gs, &ss, CaseKind::Ban));
+        assert!(!can_decide_appeal(&mf(9, &[20], Permissions::KICK_MEMBERS, false), &gs, &ss, CaseKind::Ban));
+        assert!(is_staff(&mf(1, &[30], none, false), &gs, &ss));
+        assert!(!is_staff(&mf(1, &[], Permissions::BAN_MEMBERS, false), &gs, &ss));
+    }
+
+    #[test]
+    fn ping_fallbacks() {
+        let (gs, ss) = settings();
+        assert_eq!(ping_targets(&[], Audience::Modmail, &ss, &gs), Ping::Roles(vec![20]));
+        assert_eq!(ping_targets(&[], Audience::Staff, &ss, &gs), Ping::Roles(vec![10]));
+        let av = vec![(1, vec![20]), (2, vec![])];
+        assert_eq!(ping_targets(&av, Audience::Modmail, &ss, &gs), Ping::Users(vec![1]));
+        assert_eq!(ping_targets(&av, Audience::Staff, &ss, &gs), Ping::Users(vec![1, 2]));
+        let mut empty = ss.clone();
+        empty.modmail_roles = vec![];
+        assert_eq!(ping_targets(&[], Audience::Modmail, &empty, &gs), Ping::Roles(vec![]));
+    }
+
+    #[test]
+    fn page_bounds() {
+        assert_eq!(page(26, 1, 25), (25, 26, true, false));
+        assert_eq!(page(26, 0, 25), (0, 25, false, true));
+        assert_eq!(page(0, 0, 25), (0, 0, false, false));
+    }
+
+    #[test]
+    fn upload_limits() {
+        assert_eq!(upload_limit(0), 10 << 20);
+        assert_eq!(upload_limit(1), 10 << 20);
+        assert_eq!(upload_limit(2), 50 << 20);
+        assert_eq!(upload_limit(3), 100 << 20);
+    }
+
+    #[test]
+    fn board_render() {
+        let n = now();
+        let d = BoardData {
+            available: vec![(1, None)],
+            unavailable: vec![(2, Some("sick".into()))],
+            notes: (1..=7).rev().map(|i| (i, format!("note{i}"), 9, n)).collect(),
+            notes_total: 7,
+            oldest: Some(("https://discord.com/channels/1/2/3".into(), n - Duration::minutes(90))),
+            ..Default::default()
+        };
+        let (title, desc) = render_board(&d, n);
+        assert_eq!(title, "Staff board");
+        assert!(desc.contains("<@2> (sick)"));
+        assert!(desc.contains("note7") && desc.contains("note3"));
+        assert!(!desc.contains("note2") && !desc.contains("note1"));
+        assert!(desc.contains("...and 2 more"));
+        assert!(desc.contains("(https://discord.com/channels/1/2/3)"));
+    }
+
+    #[test]
+    fn board_message_missing_reposts() {
+        assert_eq!(board_outcome(true), BoardOutcome::NeedsRepost);
+        assert_eq!(board_outcome(false), BoardOutcome::Edited);
+    }
+}
