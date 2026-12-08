@@ -196,6 +196,11 @@ fn check_waiting(t: &Ticket) -> Result<(), Error> {
     }
 }
 
+/// Modmail staff, or the mod who holds the ticket; staff merely added to the channel can't take it.
+fn transfer_allowed(handles_modmail: bool, assigned: Option<i64>, presser: i64) -> bool {
+    handles_modmail || assigned == Some(presser)
+}
+
 fn check_open(t: &Ticket) -> Result<ChannelId, Error> {
     match t.channel_id {
         Some(c) if t.status == "open" => Ok(ChannelId::new(c as u64)),
@@ -295,11 +300,13 @@ async fn dm_inner(ctx: &serenity::Context, data: &Data, msg: &Message) -> Result
         })
         .collect();
     let (t, created) = store::open_or_append(&data.db, g, uid, &msg.content, &files).await?;
-    if created {
+    if created || (t.status == "waiting" && t.card_message.is_none()) {
+        // No card yet (new ticket, or an earlier post failed): post it; the receipt follows only a posted card, so the next DM retries.
+        post_card(ctx, data, &t, card_channel).await?;
         if let Err(e) = msg.channel_id.send_message(&ctx.http, CreateMessage::new().embed(sent_to_staff())).await {
             tracing::warn!("modmail receipt DM failed: {e}");
         }
-        post_card(ctx, data, &t, card_channel).await
+        Ok(())
     } else if t.status == "open" {
         relay_member(ctx, data, &t, &msg.author, &msg.content, &msg.attachments).await?;
         msg.react(ctx, ReactionType::Unicode("✅".into())).await?;
@@ -375,17 +382,35 @@ pub async fn open(ctx: &serenity::Context, data: &Data, ci: &ComponentInteractio
         return Err(ue("That ticket is no longer waiting."));
     }
     let t = Ticket { status: "open".into(), opened_by: Some(ci.user.id.get() as i64), channel_id: Some(ch.id.get() as i64), ..t };
-    ch.id.send_message(&ctx.http, CreateMessage::new().embed(header_embed(t.number, &member_user.name, ci.user.id))).await?;
-    for (m, files) in store::messages(&data.db, g, t.number).await?.into_iter().filter(|(m, _)| m.kind == MsgKind::Member) {
-        let (attachments, missing) = backlog_files(ctx, &files).await;
-        let content = if missing.is_empty() { m.content } else { format!("{}\n{}", m.content, missing.join("\n")) };
-        post_member_relay(ctx, &t, &member_user, &content, &attachments).await?;
+    // The ticket is open now: channel posts that fail are logged, and the card still moves to "Opened by".
+    if let Err(e) = post_channel_start(ctx, data, &t, &member_user, ci.user.id).await {
+        tracing::error!("ticket #{} channel setup failed: {e:?}", t.number);
     }
-    sticky::post(ctx, data, &t).await?;
     if let Err(e) = edit_card(ctx, data, &t, opened_by(ci.user.id.get() as i64)).await {
         tracing::warn!("ticket card update failed: {e:?}");
     }
     Ok(CreateEmbed::new().colour(BAR).title(format!("Ticket #{} opened", t.number)).description(format!("<#{}>", ch.id)))
+}
+
+/// Header, the Waiting backlog in order, then the bar. A failed header or relay is logged and skipped.
+async fn post_channel_start(ctx: &serenity::Context, data: &Data, t: &Ticket, member_user: &User, opener: UserId) -> Result<(), Error> {
+    let Some(ch) = t.channel_id.map(|c| ChannelId::new(c as u64)) else { return Ok(()) };
+    if let Err(e) = ch.send_message(&ctx.http, CreateMessage::new().embed(header_embed(t.number, &member_user.name, opener))).await {
+        tracing::error!("ticket #{} header failed: {e}", t.number);
+    }
+    for (m, files) in store::messages(&data.db, t.guild_id, t.number).await?.into_iter().filter(|(m, _)| m.kind == MsgKind::Member) {
+        let (attachments, missing) = backlog_files(ctx, &files).await;
+        let content = if missing.is_empty() { m.content } else { format!("{}\n{}", m.content, missing.join("\n")) };
+        if let Err(e) = post_member_relay(ctx, t, member_user, &content, &attachments).await {
+            tracing::error!("ticket #{} backlog relay failed: {e:?}", t.number);
+        }
+    }
+    sticky::post(ctx, data, t).await
+}
+
+/// Unknown Message (10008) or 404: the DM message is gone.
+fn is_unknown_message(e: &serenity::Error) -> bool {
+    matches!(e, serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(r)) if r.error.code == 10008 || r.status_code.as_u16() == 404)
 }
 
 /// Fresh attachments for a stored member message (they live in the DM). A deleted DM gives "no longer available" lines.
@@ -393,7 +418,13 @@ async fn backlog_files(ctx: &serenity::Context, files: &[store::StoredFile]) -> 
     let Some((c, m, _)) = files.first().and_then(|f| f.dm) else { return (vec![], vec![]) };
     match ChannelId::new(c as u64).message(ctx, MessageId::new(m as u64)).await {
         Ok(msg) => (msg.attachments, vec![]),
-        Err(_) => (vec![], files.iter().map(|f| format!("📎 {} (no longer available)", f.name)).collect()),
+        Err(e) => {
+            // Any other failure is logged; the open still goes on with the file marked unavailable.
+            if !is_unknown_message(&e) {
+                tracing::warn!("fetching DM message {m} for the backlog failed: {e}");
+            }
+            (vec![], files.iter().map(|f| format!("📎 {} (no longer available)", f.name)).collect())
+        }
     }
 }
 
@@ -449,6 +480,13 @@ pub async fn pick_staff(ctx: &serenity::Context, data: &Data, ci: &ComponentInte
     let ch = check_open(&t)?;
     let ss = store::get_settings(&data.db, g).await?;
     let gs = settings::get_or_create(&data.db, g).await?;
+    if btn == BarBtn::Transfer {
+        let presser = ci.member.as_ref().ok_or_else(|| ue("Use this in the server."))?;
+        let handles = can_handle_modmail(&member_facts(ctx, gid, presser).await?, &ss);
+        if !transfer_allowed(handles, t.opened_by, ci.user.id.get() as i64) {
+            return Err(ue("Only the ticket's mod or modmail staff can transfer it."));
+        }
+    }
     let mut picked = Vec::new();
     for &u in values {
         let m = match gid.member(ctx, u).await {
@@ -473,6 +511,7 @@ pub async fn pick_staff(ctx: &serenity::Context, data: &Data, ci: &ComponentInte
     if old == Some(first.get() as i64) {
         return Err(ue("They already have this ticket."));
     }
+    store::set_assigned(&data.db, g, t.number, first.get() as i64).await?;
     ch.create_permission(&ctx.http, allow_member(first)).await?;
     if let Some(o) = old {
         // The old overwrite may already be gone; the transfer still stands.
@@ -480,7 +519,6 @@ pub async fn pick_staff(ctx: &serenity::Context, data: &Data, ci: &ComponentInte
             tracing::warn!("removing previous ticket holder's overwrite failed: {e}");
         }
     }
-    store::set_assigned(&data.db, g, t.number, first.get() as i64).await?;
     let status = match old {
         Some(o) => format!("{} (transferred from <@{o}>)", opened_by(first.get() as i64)),
         None => opened_by(first.get() as i64),
@@ -613,6 +651,14 @@ mod tests {
         let labels: Vec<&str> = v.as_array().unwrap().iter().flat_map(|r| r["components"].as_array().unwrap()).map(|b| b["label"].as_str().unwrap()).collect();
         assert_eq!(labels, ["Reply", "Anon reply", "Add staff", "Transfer", "Snippets", "Close"]);
         assert_eq!(v[0]["components"][0]["custom_id"], "st:b:r:9");
+    }
+
+    #[test]
+    fn transfer_gate() {
+        assert!(transfer_allowed(true, Some(1), 9));
+        assert!(transfer_allowed(false, Some(9), 9));
+        assert!(!transfer_allowed(false, Some(1), 9));
+        assert!(!transfer_allowed(false, None, 9));
     }
 
     #[test]
