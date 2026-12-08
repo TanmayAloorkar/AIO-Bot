@@ -7,7 +7,7 @@ use crate::moderation::commands::cases::{case_reason_core, case_remove_core, cas
 use crate::moderation::commands::nick::set_nick;
 use crate::moderation::commands::punish::punish;
 use crate::moderation::commands::voice::voice_action;
-use crate::moderation::perms::authorize;
+use crate::moderation::perms::{authorize, authorize_view};
 use crate::moderation::purge::{self, parse_amount};
 use crate::protection::logic::PunishSource;
 use crate::reply::{refused, Tone};
@@ -382,7 +382,7 @@ async fn on_review_pick(ctx: &serenity::Context, data: &Data, ci: &ComponentInte
     ci.create_response(&ctx.http, CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new().ephemeral(true))).await?;
     let inv = Invoker::from_interaction(ctx, data, ci.guild_id.expect("checked in handle"), &ci.user);
     let res = async {
-        authorize(&inv, Permissions::MODERATE_MEMBERS, None).await?;
+        authorize_view(&inv, Permissions::MODERATE_MEMBERS, None).await?;
         let Some(row) = store::quarantine_get(&data.db, inv.guild_id.get() as i64, user.get() as i64).await? else {
             return Err(UserError("Already handled.".into()).into());
         };

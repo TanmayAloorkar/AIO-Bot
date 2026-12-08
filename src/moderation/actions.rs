@@ -5,7 +5,7 @@ use crate::moderation::cases::{self, Actor, Case, CaseKind, NewCase};
 use crate::moderation::ladder::{self, LadderAction, LadderRule};
 use crate::moderation::perms::{is_absent, is_exempt_from_auto, member_facts};
 use crate::moderation::templates::{self, dm_kinds, TemplateVars};
-use crate::staff::store::active_standby;
+use crate::staff::store::is_on_standby;
 use crate::text::truncate;
 use crate::{settings, Data, Error, UserError};
 use chrono::{Duration, Utc};
@@ -201,7 +201,7 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
     }
 
     let via_standby = match req.actor {
-        Actor::Moderator(id) => active_standby(&data.db, gid, id).await?.is_some(),
+        Actor::Moderator(id) => is_on_standby(&data.db, gid, id).await?,
         _ => false,
     };
     let new_case = NewCase {

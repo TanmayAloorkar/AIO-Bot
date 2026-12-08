@@ -5,6 +5,7 @@ use crate::reply::{self, Tone};
 use crate::invoker::Invoker;
 use crate::moderation::perms::{authorize_cmd, member_facts, require_member};
 use crate::staff::logic::StandbyCmd;
+use crate::staff::store::is_on_standby;
 use crate::{Context, Error, UserError};
 use poise::serenity_prelude::{ChannelId, CreateEmbed, EditMember, GuildChannel, Permissions, User, UserId};
 
@@ -105,6 +106,7 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
         _ => EditMember::new().voice_channel(dest.expect("move has a destination")),
     };
     guild_id.edit_member(inv.ctx, user, edit.audit_log_reason(&audit)).await.map_err(discord_error)?;
+    let via_standby = is_on_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?;
     let case = record_or_log(
         inv.ctx,
         inv.data,
@@ -118,7 +120,7 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
             duration_secs: None,
             expires_at: None,
             dm_failed: false,
-            via_standby: false,
+            via_standby,
         },
     )
     .await?;

@@ -64,6 +64,10 @@ pub async fn active_standby(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<Op
         .await
 }
 
+pub async fn is_on_standby(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<bool> {
+    Ok(active_standby(db, gid, user).await?.is_some())
+}
+
 /// A missing row is created with the column defaults.
 pub async fn get_settings(db: &PgPool, gid: i64) -> sqlx::Result<StaffSettings> {
     sqlx::query("INSERT INTO staff_settings (guild_id) VALUES ($1) ON CONFLICT DO NOTHING").bind(gid).execute(db).await?;

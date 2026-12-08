@@ -1,6 +1,6 @@
 use crate::settings::{self, GuildSettings};
 use crate::invoker::Invoker;
-use crate::staff::logic::{is_substaff_only, standby_allows, StandbyCmd};
+use crate::staff::logic::{is_staff, is_substaff_only, standby_allows, StandbyCmd};
 use crate::staff::store::{active_standby, get_settings, StaffSettings};
 use crate::{Error, UserError};
 use poise::serenity_prelude::{self as serenity, GuildId, Member, Permissions, UserId};
@@ -154,12 +154,25 @@ pub fn gate(
     Ok(())
 }
 
+/// View-only access: like `gate` with no Standby mapping, but sub-staff may look.
+pub fn gate_view(invoker: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, required: Permissions) -> Result<(), String> {
+    if is_staff(invoker, gs, ss) {
+        return Ok(());
+    }
+    gate(invoker, gs, ss, required, None, false)
+}
+
 pub async fn authorize(
     inv: &Invoker<'_>,
     required: Permissions,
     target: Option<UserId>,
 ) -> Result<GuildSettings, Error> {
-    authorize_inner(inv, required, target, None).await
+    authorize_inner(inv, required, target, None, false).await
+}
+
+/// For view-only commands: also lets sub-staff through. Never use for anything that changes state.
+pub async fn authorize_view(inv: &Invoker<'_>, required: Permissions, target: Option<UserId>) -> Result<GuildSettings, Error> {
+    authorize_inner(inv, required, target, None, true).await
 }
 
 /// Like `authorize`, but a sub-staff-only invoker passes when Standby allows `cmd`.
@@ -171,7 +184,7 @@ pub async fn authorize_cmd(
     cmd: StandbyCmd,
     timeout_secs: Option<i64>,
 ) -> Result<GuildSettings, Error> {
-    authorize_inner(inv, required, target, Some((cmd, timeout_secs))).await
+    authorize_inner(inv, required, target, Some((cmd, timeout_secs)), false).await
 }
 
 async fn authorize_inner(
@@ -179,6 +192,7 @@ async fn authorize_inner(
     required: Permissions,
     target: Option<UserId>,
     standby: Option<(StandbyCmd, Option<i64>)>,
+    view: bool,
 ) -> Result<GuildSettings, Error> {
     let guild_id = inv.guild_id;
     let s = settings::get_or_create(&inv.data.db, guild_id.get() as i64).await?;
@@ -189,7 +203,8 @@ async fn authorize_inner(
     let active = standby.is_some()
         && is_substaff_only(&invoker, &s, &ss)
         && active_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?.is_some();
-    gate(&invoker, &s, &ss, required, standby, active).map_err(UserError)?;
+    let gated = if view { gate_view(&invoker, &s, &ss, required) } else { gate(&invoker, &s, &ss, required, standby, active) };
+    gated.map_err(UserError)?;
     let bot_id = sctx.cache.current_user().id;
     let bot_m = require_member(inv, bot_id).await?;
     let bot = member_facts(sctx, guild_id, &bot_m).await?;
@@ -281,6 +296,16 @@ mod tests {
         assert_eq!(r, Err(Denied::NotModerator.message().to_string()));
         // Even a session does not help a command that has no Standby mapping.
         assert!(gate(&helper(PERM), &gs, &ss(50), PERM, None, true).is_err());
+    }
+
+    #[test]
+    fn substaff_views_but_cannot_mutate() {
+        let gs = GuildSettings::defaults(1);
+        let s = ss(50);
+        let h = helper(Permissions::empty());
+        assert_eq!(gate_view(&h, &gs, &s, PERM), Ok(()));
+        assert!(gate(&h, &gs, &s, PERM, None, true).is_err());
+        assert!(gate_view(&facts(2, 5), &gs, &s, PERM).is_err());
     }
 
     #[test]

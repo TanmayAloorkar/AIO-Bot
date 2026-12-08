@@ -3,7 +3,8 @@ use crate::moderation::actions::record_or_log;
 use crate::moderation::cases::{Actor, CaseKind, NewCase};
 use crate::moderation::commands::{action_reply, detail_lines};
 use crate::moderation::nickname::check_name;
-use crate::moderation::perms::{authorize, require_member};
+use crate::moderation::perms::{authorize_cmd, require_member};
+use crate::staff::logic::StandbyCmd;
 use crate::reply::{self, Tone};
 use crate::{Context, Error, UserError};
 use poise::serenity_prelude::{CreateEmbed, EditMember, Permissions, User, UserId};
@@ -37,7 +38,7 @@ pub async fn set_nick(inv: &Invoker<'_>, user: UserId, nick: Option<String>, rea
     if nick.as_deref().is_some_and(|n| n.chars().count() > 32) {
         return Err(UserError("Nicknames can be at most 32 characters.".into()).into());
     }
-    let s = authorize(inv, Permissions::MANAGE_NICKNAMES, Some(user)).await?;
+    let s = authorize_cmd(inv, Permissions::MANAGE_NICKNAMES, Some(user), StandbyCmd::Nick, None).await?;
     require_member(inv, user).await?;
     if let Some(v) = nick.as_deref().filter(|_| s.nick_filter_enabled).and_then(|n| check_name(n, &s.filtered_words, &s.hoist_chars)) {
         return Err(UserError(format!("That nickname {}; the filter would reset it.", v.describe())).into());
