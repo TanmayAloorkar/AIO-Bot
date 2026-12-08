@@ -403,10 +403,10 @@ pub async fn file(db: &PgPool, file_id: i64) -> sqlx::Result<Option<(i64, i32, S
     Ok(row.map(|r| (r.guild_id, r.number, r.into_stored())))
 }
 
-/// Marks the ticket open, records who opened it and its channel.
-pub async fn set_open(db: &PgPool, gid: i64, number: i32, opened_by: i64, channel_id: i64) -> sqlx::Result<()> {
-    sqlx::query("UPDATE tickets SET status='open', opened_by=$3, channel_id=$4 WHERE guild_id=$1 AND number=$2").bind(gid).bind(number).bind(opened_by).bind(channel_id).execute(db).await?;
-    Ok(())
+/// Marks a Waiting ticket open, records who opened it and its channel. False when it was no longer Waiting (someone else opened it first).
+pub async fn set_open(db: &PgPool, gid: i64, number: i32, opened_by: i64, channel_id: i64) -> sqlx::Result<bool> {
+    let q = sqlx::query("UPDATE tickets SET status='open', opened_by=$3, channel_id=$4 WHERE guild_id=$1 AND number=$2 AND status='waiting'");
+    Ok(q.bind(gid).bind(number).bind(opened_by).bind(channel_id).execute(db).await?.rows_affected() > 0)
 }
 
 pub async fn set_assigned(db: &PgPool, gid: i64, number: i32, user: i64) -> sqlx::Result<()> {
@@ -561,4 +561,9 @@ pub async fn last_denial(db: &PgPool, gid: i64, case: i32) -> sqlx::Result<Optio
 
 pub async fn pending_appeal(db: &PgPool, gid: i64, case: i32) -> sqlx::Result<Option<Ticket>> {
     sqlx::query_as(&format!("SELECT {TICKET_COLS} FROM tickets WHERE guild_id=$1 AND case_number=$2 AND kind='appeal' AND status IN ('waiting','open')")).bind(gid).bind(case).fetch_optional(db).await
+}
+
+/// Users marked available in the guild.
+pub async fn available_staff(db: &PgPool, gid: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT user_id FROM staff_status WHERE guild_id=$1 AND status='available'").bind(gid).fetch_all(db).await
 }

@@ -1,0 +1,116 @@
+//! `/reply`, `/anon-reply`, `/snippet add|remove|list`. Each has a `*_core` the panel reuses.
+use super::modmail::{self, NOT_TICKET};
+use super::store::{self, SnippetFull};
+use crate::invoker::Invoker;
+use crate::moderation::perms::{authorize, authorize_view};
+use crate::reply::{self, Tone};
+use crate::{Context, Data, Error, UserError};
+use poise::serenity_prelude::{self as serenity, Attachment, ChannelId, CreateEmbed, Permissions, User};
+
+fn ue(s: impl Into<String>) -> Error {
+    UserError(s.into()).into()
+}
+
+/// Sends a reply in the ticket that owns `channel`.
+pub async fn reply_core(ctx: &serenity::Context, data: &Data, channel: ChannelId, staff: &User, text: &str, file: Option<Attachment>, anon: bool) -> Result<CreateEmbed, Error> {
+    let t = store::ticket_by_channel(&data.db, channel.get() as i64).await?.ok_or_else(|| ue(NOT_TICKET))?;
+    modmail::send_reply(ctx, data, &t, staff, text, file, anon).await?;
+    Ok(modmail::reply_sent(anon))
+}
+
+async fn reply_cmd_inner(ctx: Context<'_>, text: String, file: Option<Attachment>, anon: bool) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, reply_core(ctx.serenity_context(), ctx.data(), ctx.channel_id(), ctx.author(), &text, file, anon).await?).await
+}
+
+/// Reply to the member in this ticket, with your name.
+#[poise::command(slash_command, guild_only, rename = "reply")]
+pub async fn reply_cmd(
+    ctx: Context<'_>,
+    #[description = "What to send"]
+    #[max_length = 4000]
+    text: String,
+    #[description = "A file to send"] file: Option<Attachment>,
+) -> Result<(), Error> {
+    reply_cmd_inner(ctx, text, file, false).await
+}
+
+/// Reply to the member in this ticket as "Staff".
+#[poise::command(slash_command, guild_only, rename = "anon-reply")]
+pub async fn anon_reply(
+    ctx: Context<'_>,
+    #[description = "What to send"]
+    #[max_length = 4000]
+    text: String,
+    #[description = "A file to send"] file: Option<Attachment>,
+) -> Result<(), Error> {
+    reply_cmd_inner(ctx, text, file, true).await
+}
+
+pub async fn snippet_add_core(inv: &Invoker<'_>, name: &str, body: &str) -> Result<CreateEmbed, Error> {
+    authorize(inv, Permissions::MANAGE_MESSAGES, None).await?;
+    let (name, body) = (name.trim(), body.trim());
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ue("Snippet names are 1 to 100 characters."));
+    }
+    if body.is_empty() || body.chars().count() > 4000 {
+        return Err(ue("Snippet text is 1 to 4000 characters."));
+    }
+    match store::snippet_set(&inv.data.db, inv.guild_id.get() as i64, name, body).await? {
+        Ok(()) => Ok(reply::done(Tone::Panel, "Snippet saved", &[("Name", name.to_string())], None)),
+        Err(SnippetFull) => Err(ue("There are already 25 snippets. Remove one first.")),
+    }
+}
+
+pub async fn snippet_remove_core(inv: &Invoker<'_>, name: &str) -> Result<CreateEmbed, Error> {
+    authorize(inv, Permissions::MANAGE_MESSAGES, None).await?;
+    if !store::snippet_remove(&inv.data.db, inv.guild_id.get() as i64, name.trim()).await? {
+        return Err(ue(format!("No snippet is named {}.", name.trim())));
+    }
+    Ok(reply::done(Tone::Panel, "Snippet removed", &[("Name", name.trim().to_string())], None))
+}
+
+pub async fn snippet_list_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
+    authorize_view(inv, Permissions::MANAGE_MESSAGES, None).await?;
+    let all = store::snippets(&inv.data.db, inv.guild_id.get() as i64).await?;
+    if all.is_empty() {
+        return Ok(reply::list(Tone::Panel, "Snippets", Some("No snippets yet. Add one with /snippet add."), &[]));
+    }
+    let groups: Vec<(&str, Vec<String>)> = all.iter().map(|(n, b)| (n.as_str(), vec![b.clone()])).collect();
+    Ok(reply::list(Tone::Panel, &format!("Snippets ({}/25)", all.len()), None, &groups))
+}
+
+/// Saved modmail replies.
+#[poise::command(slash_command, guild_only, subcommands("snippet_add", "snippet_remove", "snippet_list"))]
+pub async fn snippet(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Save a snippet (same name replaces it).
+#[poise::command(slash_command, guild_only, rename = "add")]
+async fn snippet_add(
+    ctx: Context<'_>,
+    #[description = "Snippet name"]
+    #[max_length = 100]
+    name: String,
+    #[description = "Text it sends"]
+    #[max_length = 4000]
+    text: String,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, snippet_add_core(&Invoker::from_poise(ctx)?, &name, &text).await?).await
+}
+
+/// Remove a snippet.
+#[poise::command(slash_command, guild_only, rename = "remove")]
+async fn snippet_remove(ctx: Context<'_>, #[description = "Snippet name"] name: String) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, snippet_remove_core(&Invoker::from_poise(ctx)?, &name).await?).await
+}
+
+/// List the snippets.
+#[poise::command(slash_command, guild_only, rename = "list")]
+async fn snippet_list(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, snippet_list_core(&Invoker::from_poise(ctx)?).await?).await
+}

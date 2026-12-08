@@ -166,7 +166,9 @@ async fn menu_set_returns_old(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn setters_and_channel_lookup(pool: PgPool) {
     let (t, _) = open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
-    set_open(&pool, 1, t.number, 9, 555).await.unwrap();
+    assert!(set_open(&pool, 1, t.number, 9, 555).await.unwrap());
+    // A second Open loses the race: the first opener and channel stay.
+    assert!(!set_open(&pool, 1, t.number, 11, 556).await.unwrap());
     set_card(&pool, 1, t.number, 6, 7).await.unwrap();
     set_sticky(&pool, 1, t.number, Some(8)).await.unwrap();
     let o = ticket_by_channel(&pool, 555).await.unwrap().unwrap();
@@ -191,4 +193,14 @@ async fn active_standby_only_while_running(pool: PgPool) {
     assert!(active_standby(&pool, 1, 2).await.unwrap().is_none());
     assert!(active_standby(&pool, 1, 3).await.unwrap().is_none());
     assert!(active_standby(&pool, 2, 1).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn available_staff_lists_only_available(pool: PgPool) {
+    for (g, u, st) in [(1, 10, "available"), (1, 11, "busy"), (1, 12, "available"), (2, 13, "available"), (1, 14, "unavailable")] {
+        sqlx::query("INSERT INTO staff_status (guild_id, user_id, status) VALUES ($1,$2,$3)").bind(g as i64).bind(u as i64).bind(st).execute(&pool).await.unwrap();
+    }
+    let mut a = available_staff(&pool, 1).await.unwrap();
+    a.sort();
+    assert_eq!(a, [10, 12]);
 }

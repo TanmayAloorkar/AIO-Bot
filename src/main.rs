@@ -98,6 +98,7 @@ async fn main() {
                     msg_cache: std::sync::Arc::new(aio_bot::logging::cache::MessageCache::new(10_000, std::time::Duration::from_secs(24 * 3600))),
                     automod: std::sync::Arc::new(aio_bot::automod::engine::AutoMod::new()),
                     protection: std::sync::Arc::new(aio_bot::protection::Runtime::new()),
+                    staff: std::sync::Arc::new(aio_bot::staff::Runtime::new()),
                 };
                 tokio::spawn(aio_bot::scheduler::run(ctx.clone(), data.clone()));
                 tokio::spawn(aio_bot::automod::scam::run(data.clone()));
@@ -109,6 +110,7 @@ async fn main() {
     let intents = serenity::GatewayIntents::GUILDS
         | serenity::GatewayIntents::GUILD_MEMBERS
         | serenity::GatewayIntents::GUILD_MESSAGES
+        | serenity::GatewayIntents::DIRECT_MESSAGES
         | serenity::GatewayIntents::MESSAGE_CONTENT
         | serenity::GatewayIntents::GUILD_MODERATION
         | serenity::GatewayIntents::GUILD_VOICE_STATES
