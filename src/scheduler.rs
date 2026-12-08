@@ -21,6 +21,12 @@ pub async fn run(ctx: serenity::Context, data: Data) {
             if let Err(e) = crate::protection::store::prune_bans(&data.db, Utc::now() - chrono::Duration::days(30)).await {
                 tracing::warn!("scheduler: pruning ban records failed: {e}");
             }
+            // Closed modmail transcripts past their 30 days; purge_at in the past catches up after downtime.
+            match crate::staff::store::purge_due(&data.db, Utc::now()).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("scheduler: purged {n} modmail tickets"),
+                Err(e) => tracing::warn!("scheduler: purging modmail tickets failed: {e}"),
+            }
         }
         crate::protection::raid::tick(&ctx, &data).await;
         match jobs::due(&data.db, Utc::now()).await {

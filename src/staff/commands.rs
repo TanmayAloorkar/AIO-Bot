@@ -1,4 +1,4 @@
-//! `/reply`, `/anon-reply`, `/snippet add|remove|list`. Each has a `*_core` the panel reuses.
+//! `/reply`, `/anon-reply`, `/modmail close|block|unblock|history`, `/snippet add|remove|list`. Each has a `*_core` the panel reuses.
 use super::modmail::{self, NOT_TICKET};
 use super::store::{self, SnippetFull};
 use crate::invoker::Invoker;
@@ -45,6 +45,53 @@ pub async fn anon_reply(
     #[description = "A file to send"] file: Option<Attachment>,
 ) -> Result<(), Error> {
     reply_cmd_inner(ctx, text, file, true).await
+}
+
+/// Modmail tickets.
+#[poise::command(slash_command, guild_only, subcommands("modmail_close", "modmail_block", "modmail_unblock", "modmail_history"))]
+pub async fn modmail(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Close this ticket.
+#[poise::command(slash_command, guild_only, rename = "close")]
+async fn modmail_close(
+    ctx: Context<'_>,
+    #[description = "Why (sent to the member)"]
+    #[max_length = 1000]
+    reason: Option<String>,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    let (sctx, data) = (ctx.serenity_context(), ctx.data());
+    let t = store::ticket_by_channel(&data.db, ctx.channel_id().get() as i64).await?.ok_or_else(|| ue(NOT_TICKET))?;
+    modmail::check_close(sctx, data, ctx.author().id, t.number).await?;
+    // Answer first: this channel is about to be deleted, so a later error can only be logged.
+    reply::send(ctx, modmail::closing(t.number as u32)).await?;
+    if let Err(e) = modmail::close(sctx, data, t.number, ctx.author().id.get() as i64, reason).await {
+        tracing::error!("/modmail close of ticket #{} failed: {e:?}", t.number);
+    }
+    Ok(())
+}
+
+/// Block a user from modmail (closes their open ticket).
+#[poise::command(slash_command, guild_only, rename = "block")]
+async fn modmail_block(ctx: Context<'_>, #[description = "Who to block"] user: User) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, modmail::block_core(&Invoker::from_poise(ctx)?, user.id).await?).await
+}
+
+/// Let a blocked user use modmail again.
+#[poise::command(slash_command, guild_only, rename = "unblock")]
+async fn modmail_unblock(ctx: Context<'_>, #[description = "Who to unblock"] user: User) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, modmail::unblock_core(&Invoker::from_poise(ctx)?, user.id).await?).await
+}
+
+/// A member's past modmail tickets.
+#[poise::command(slash_command, guild_only, rename = "history")]
+async fn modmail_history(ctx: Context<'_>, #[description = "Whose tickets"] user: User) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, modmail::history_core(ctx.serenity_context(), ctx.data(), ctx.author().id, user.id).await?).await
 }
 
 pub async fn snippet_add_core(inv: &Invoker<'_>, name: &str, body: &str) -> Result<CreateEmbed, Error> {

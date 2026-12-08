@@ -11,7 +11,6 @@ use poise::serenity_prelude::{
 };
 
 const STALE: &str = "This button is out of date.";
-const LATER: &str = "Not available yet.";
 
 /// Handles `st:` interactions from DMs or the home guild; ignores everything else. Never returns an error.
 pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &serenity::Interaction) {
@@ -35,6 +34,22 @@ async fn say(ctx: &serenity::Context, ci: &ComponentInteraction, text: &str) -> 
     Ok(())
 }
 
+async fn refuse(ctx: &serenity::Context, ci: &ComponentInteraction, what: StaffId, e: Error) -> Result<(), Error> {
+    ci.create_response(&ctx.http, ephemeral(outcome_of(what, false, Err(e)), vec![])).await?;
+    Ok(())
+}
+
+/// Replaces the pressed message (card or file menu) on success; refuses privately otherwise.
+async fn update(ctx: &serenity::Context, ci: &ComponentInteraction, what: StaffId, res: Result<(CreateEmbed, Vec<CreateActionRow>), Error>) -> Result<(), Error> {
+    match res {
+        Ok((e, rows)) => {
+            ci.create_response(&ctx.http, CreateInteractionResponse::UpdateMessage(msg(e, rows))).await?;
+            Ok(())
+        }
+        Err(e) => refuse(ctx, ci, what, e).await,
+    }
+}
+
 /// Acknowledge, run, then show the result privately: in place of an ephemeral prompt, or as a new ephemeral message.
 async fn deferred<F>(ctx: &serenity::Context, ci: &ComponentInteraction, what: StaffId, replace: bool, run: F) -> Result<(), Error>
 where
@@ -56,7 +71,36 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     let Some(id) = StaffId::decode(&ci.data.custom_id) else { return say(ctx, ci, STALE).await };
     match id {
         StaffId::CardOpen(n) => deferred(ctx, ci, id, false, modmail::open(ctx, data, ci, n)).await,
-        StaffId::CardClose(_) | StaffId::CardBlock(_) | StaffId::CardHistory(_) | StaffId::Bar(BarBtn::Close, _) => say(ctx, ci, LATER).await,
+        StaffId::CardClose(n) => {
+            let run = async {
+                modmail::check_close(ctx, data, ci.user.id, n as i32).await?;
+                modmail::close(ctx, data, n as i32, ci.user.id.get() as i64, None).await?;
+                Ok(CreateEmbed::new().colour(BAR).title(format!("Ticket #{n} closed")))
+            };
+            deferred(ctx, ci, id, false, run).await
+        }
+        StaffId::Bar(BarBtn::Close, n) => match modmail::check_close(ctx, data, ci.user.id, n as i32).await {
+            Err(e) => refuse(ctx, ci, id, e).await,
+            Ok(_) => {
+                // Answer first: the channel this button lives in is about to be deleted.
+                ci.create_response(&ctx.http, ephemeral(modmail::closing(n), vec![])).await?;
+                modmail::close(ctx, data, n as i32, ci.user.id.get() as i64, None).await
+            }
+        },
+        StaffId::CardBlock(n) => deferred(ctx, ci, id, false, modmail::card_block(ctx, data, &ci.user, n)).await,
+        StaffId::CardHistory(n) => deferred(ctx, ci, id, false, modmail::card_history(ctx, data, ci.user.id, n)).await,
+        StaffId::ViewTranscript(n) => deferred(ctx, ci, id, false, modmail::view_transcript(ctx, data, &ci.user, n)).await,
+        StaffId::Preserve(n, on) => update(ctx, ci, id, modmail::preserve(ctx, data, ci.user.id, n, on).await).await,
+        StaffId::FilePage(n, p) => update(ctx, ci, id, modmail::file_page(ctx, data, ci.user.id, n, p).await).await,
+        StaffId::FileMenu(n, _) => {
+            let ComponentInteractionDataKind::StringSelect { values } = &ci.data.kind else { return say(ctx, ci, STALE).await };
+            let Some(file) = values.first().and_then(|v| v.parse::<i64>().ok()) else { return say(ctx, ci, STALE).await };
+            deferred(ctx, ci, id, false, modmail::file_link(ctx, data, ci.user.id, n, file)).await
+        }
+        StaffId::CloseTranscript(n) => {
+            ci.create_response(&ctx.http, CreateInteractionResponse::Acknowledge).await?;
+            modmail::close_transcript(ctx, data, ci, n).await
+        }
         StaffId::Bar(b @ (BarBtn::Reply | BarBtn::Anon), n) => {
             ci.create_response(&ctx.http, CreateInteractionResponse::Modal(reply_modal(n, b == BarBtn::Anon))).await?;
             Ok(())

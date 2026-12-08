@@ -33,7 +33,7 @@ pub fn file_name(t: &Ticket, member_name: &str) -> String {
     format!("modmail-{}-{}.html", t.number, user)
 }
 
-fn human_size(n: i64) -> String {
+pub fn human_size(n: i64) -> String {
     let n = n.max(0) as f64;
     if n < 1024.0 {
         format!("{} B", n as i64)

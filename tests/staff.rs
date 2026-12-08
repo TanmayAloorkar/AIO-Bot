@@ -204,3 +204,24 @@ async fn available_staff_lists_only_available(pool: PgPool) {
     a.sort();
     assert_eq!(a, [10, 12]);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn close_then_purge_cascades_files(pool: PgPool) {
+    let now = Utc::now();
+    let (gone, _) = open_or_append(&pool, 1, 1, "x", &[nf("a"), nf("b")]).await.unwrap();
+    let (kept, _) = open_or_append(&pool, 1, 2, "y", &[nf("c")]).await.unwrap();
+    close(&pool, 1, gone.number, 9, TicketStatus::Closed, now - Duration::days(31)).await.unwrap();
+    close(&pool, 1, kept.number, 9, TicketStatus::Closed, now).await.unwrap();
+    menu_set(&pool, 1, gone.number, 9, 100, 200).await.unwrap();
+    menu_set(&pool, 1, kept.number, 9, 101, 201).await.unwrap();
+    let ids: Vec<i64> = files(&pool, 1, gone.number).await.unwrap().iter().map(|f| f.id).collect();
+    assert_eq!(purge_due(&pool, now).await.unwrap(), 1);
+    assert!(files(&pool, 1, gone.number).await.unwrap().is_empty());
+    for id in ids {
+        assert!(file(&pool, id).await.unwrap().is_none());
+    }
+    assert_eq!(files(&pool, 1, kept.number).await.unwrap().len(), 1);
+    // The purged ticket's menu rows go too; a later menu_set starts fresh.
+    let menus: Vec<i32> = sqlx::query_scalar("SELECT number FROM transcript_menus ORDER BY number").fetch_all(&pool).await.unwrap();
+    assert_eq!(menus, vec![kept.number]);
+}

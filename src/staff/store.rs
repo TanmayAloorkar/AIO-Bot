@@ -451,10 +451,14 @@ pub async fn set_preserved(db: &PgPool, gid: i64, number: i32, preserved: bool, 
     Ok(())
 }
 
-/// Deletes due, unpreserved tickets (messages and files cascade) and resolved handoff notes older than 30 days. Returns the ticket count.
+/// Deletes due, unpreserved tickets (messages and files cascade), menu rows of tickets that no longer exist, and resolved handoff notes
+/// older than 30 days. Returns the ticket count.
 pub async fn purge_due(db: &PgPool, now: DateTime<Utc>) -> sqlx::Result<u64> {
-    let n = sqlx::query("DELETE FROM tickets WHERE purge_at <= $1 AND NOT preserved").bind(now).execute(db).await?.rows_affected();
-    sqlx::query("DELETE FROM handoff_notes WHERE resolved_at IS NOT NULL AND resolved_at < $1").bind(now - Duration::days(30)).execute(db).await?;
+    let mut tx = db.begin().await?;
+    let n = sqlx::query("DELETE FROM tickets WHERE purge_at <= $1 AND NOT preserved").bind(now).execute(&mut *tx).await?.rows_affected();
+    sqlx::query("DELETE FROM transcript_menus m WHERE NOT EXISTS (SELECT 1 FROM tickets t WHERE t.guild_id = m.guild_id AND t.number = m.number)").execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM handoff_notes WHERE resolved_at IS NOT NULL AND resolved_at < $1").bind(now - Duration::days(30)).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(n)
 }
 

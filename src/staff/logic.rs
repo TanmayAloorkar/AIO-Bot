@@ -3,7 +3,7 @@
 use crate::moderation::cases::{Case, CaseKind};
 use crate::moderation::perms::{can_moderate, MemberFacts};
 use crate::settings::GuildSettings;
-use crate::staff::store::StaffSettings;
+use crate::staff::store::{StaffSettings, Ticket};
 use chrono::{DateTime, Duration, Utc};
 use poise::serenity_prelude::Permissions;
 
@@ -113,6 +113,11 @@ pub fn can_handle_modmail(m: &MemberFacts, ss: &StaffSettings) -> bool {
 
 pub fn can_view_ticket(m: &MemberFacts, ss: &StaffSettings, assigned: Option<i64>) -> bool {
     can_handle_modmail(m, ss) || assigned == Some(m.user_id as i64)
+}
+
+/// Spec §13: modmail roles and admins close any ticket; the assigned mod may also close their Open one.
+pub fn can_close(m: &MemberFacts, ss: &StaffSettings, t: &Ticket) -> bool {
+    can_handle_modmail(m, ss) || (t.status == "open" && t.opened_by == Some(m.user_id as i64))
 }
 
 pub fn can_decide_appeal(m: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, kind: CaseKind) -> bool {
@@ -378,6 +383,43 @@ mod tests {
         assert!(!can_decide_appeal(&mf(9, &[20], Permissions::KICK_MEMBERS, false), &gs, &ss, CaseKind::Ban));
         assert!(is_staff(&mf(1, &[30], none, false), &gs, &ss));
         assert!(!is_staff(&mf(1, &[], Permissions::BAN_MEMBERS, false), &gs, &ss));
+    }
+
+    #[test]
+    fn close_gate() {
+        let (_, ss) = settings();
+        let none = Permissions::empty();
+        let t = |status: &str, opened_by: Option<i64>| Ticket {
+            guild_id: 1,
+            number: 1,
+            member_id: 99,
+            kind: "ticket".into(),
+            case_number: None,
+            status: status.into(),
+            opened_by,
+            closed_by: None,
+            channel_id: None,
+            card_channel: None,
+            card_message: None,
+            sticky_message: None,
+            created_at: now(),
+            closed_at: None,
+            preserved: false,
+            purge_at: None,
+        };
+        let (waiting, open) = (t("waiting", None), t("open", Some(5)));
+        let modmail = mf(6, &[20], none, false);
+        let admin = mf(8, &[], Permissions::ADMINISTRATOR, false);
+        let owner = mf(9, &[], none, true);
+        let assigned = mf(5, &[], none, false);
+        let stranger = mf(7, &[10, 30], Permissions::MODERATE_MEMBERS, false);
+        assert!(can_close(&modmail, &ss, &waiting));
+        assert!(can_close(&modmail, &ss, &open));
+        assert!(can_close(&admin, &ss, &open) && can_close(&owner, &ss, &open) && can_close(&admin, &ss, &waiting));
+        assert!(can_close(&assigned, &ss, &open));
+        // The assigned mod of an Open ticket only; a Waiting ticket has none.
+        assert!(!can_close(&assigned, &ss, &t("waiting", Some(5))));
+        assert!(!can_close(&stranger, &ss, &open) && !can_close(&stranger, &ss, &waiting));
     }
 
     #[test]
