@@ -48,6 +48,7 @@ async fn run_job(ctx: &serenity::Context, data: &Data, job: Job) {
                 duration_secs: None,
                 expires_at: None,
                 dm_failed: false,
+                via_standby: false,
             };
             if let Err(e) = record_or_log(ctx, data, None, case).await {
                 tracing::warn!("scheduler: unban case for job {} failed: {e}", job.id);

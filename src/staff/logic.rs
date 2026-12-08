@@ -291,6 +291,7 @@ mod tests {
             created_at: now() - age,
             expires_at: None,
             dm_failed: false,
+            via_standby: false,
             removed_at: None,
             removed_by: None,
         }

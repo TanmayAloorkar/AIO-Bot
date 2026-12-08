@@ -69,6 +69,7 @@ pub async fn set_nick(inv: &Invoker<'_>, user: UserId, nick: Option<String>, rea
             duration_secs: None,
             expires_at: None,
             dm_failed: false,
+            via_standby: false,
         },
     )
     .await?;

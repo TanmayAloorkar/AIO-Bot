@@ -130,7 +130,10 @@ pub async fn history_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed
         .iter()
         .take(MAX_LINES)
         .map(|c| {
-            let line = format!("**#{} {}** {} · {}", c.case_number, c.kind.label(), truncate(reason_of(c), 40), c.created_at.format("%-d %b"));
+            let mut line = format!("**#{} {}** {} · {}", c.case_number, c.kind.label(), truncate(reason_of(c), 40), c.created_at.format("%-d %b"));
+            if c.via_standby {
+                line.push_str(" · via Standby");
+            }
             match c.removed_by {
                 Some(b) => format!("~~{line}~~ · removed by <@{b}>"),
                 None => line,

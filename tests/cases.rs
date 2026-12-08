@@ -11,6 +11,7 @@ fn new(guild: i64, target: i64, kind: CaseKind) -> NewCase {
         duration_secs: None,
         expires_at: None,
         dm_failed: false,
+        via_standby: false,
     }
 }
 fn warn(guild: i64, target: i64) -> NewCase {
@@ -75,4 +76,13 @@ async fn ordinal_counts_target_cases_including_removed(pool: PgPool) {
     soft_remove(&pool, 1, a.case_number, 9).await.unwrap();
     assert_eq!(ordinal(&pool, 1, 100, c.case_number).await.unwrap(), 2);
     assert_eq!(ordinal(&pool, 1, 100, a.case_number).await.unwrap(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn case_via_standby_roundtrip(pool: PgPool) {
+    let c = create(&pool, &NewCase { via_standby: true, ..warn(1, 100) }).await.unwrap();
+    assert!(c.via_standby);
+    assert!(aio_bot::moderation::cases::get(&pool, 1, c.case_number).await.unwrap().unwrap().via_standby);
+    assert!(!create(&pool, &warn(1, 100)).await.unwrap().via_standby);
+    assert!(history(&pool, 1, 100, true).await.unwrap().iter().any(|x| x.via_standby));
 }

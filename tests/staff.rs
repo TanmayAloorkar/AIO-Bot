@@ -177,3 +177,18 @@ async fn setters_and_channel_lookup(pool: PgPool) {
     assert_eq!(TicketKind::parse("appeal"), Some(TicketKind::Appeal));
     add_message(&pool, 1, t.number, 9, MsgKind::Internal, "note", &[]).await.unwrap();
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn active_standby_only_while_running(pool: PgPool) {
+    let ins = |user: i64, ends: &str, ended: bool| {
+        let q = format!("INSERT INTO standby_sessions (guild_id, user_id, reason, ends_at, ended_at) VALUES (1, {user}, 'r', now() + interval '{ends}', {})", if ended { "now()" } else { "NULL" });
+        sqlx::query(Box::leak(q.into_boxed_str())).execute(&pool)
+    };
+    ins(1, "1 hour", false).await.unwrap();
+    ins(2, "-1 hour", false).await.unwrap();
+    ins(3, "1 hour", true).await.unwrap();
+    assert!(active_standby(&pool, 1, 1).await.unwrap().is_some());
+    assert!(active_standby(&pool, 1, 2).await.unwrap().is_none());
+    assert!(active_standby(&pool, 1, 3).await.unwrap().is_none());
+    assert!(active_standby(&pool, 2, 1).await.unwrap().is_none());
+}

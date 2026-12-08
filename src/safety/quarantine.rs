@@ -170,6 +170,7 @@ pub async fn enter(
         duration_secs: None,
         expires_at: None,
         dm_failed: false,
+        via_standby: false,
     };
     record_or_log(ctx, data, None, case).await?;
     if posts_card(reason, row.answers.is_some()) {
@@ -257,6 +258,7 @@ pub async fn release(ctx: &serenity::Context, data: &Data, guild_id: GuildId, us
         duration_secs: None,
         expires_at: None,
         dm_failed: false,
+        via_standby: false,
     };
     record_or_log(ctx, data, None, case).await?;
     let footer = match actor {

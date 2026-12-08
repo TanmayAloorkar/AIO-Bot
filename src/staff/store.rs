@@ -41,6 +41,29 @@ impl StaffSettings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct StandbySession {
+    pub id: i64,
+    pub guild_id: i64,
+    pub user_id: i64,
+    pub reason: String,
+    pub started_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub ended_how: Option<String>,
+    pub announce_channel: Option<i64>,
+    pub announce_message: Option<i64>,
+}
+
+/// The user's running session: not ended and not past `ends_at`.
+pub async fn active_standby(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<Option<StandbySession>> {
+    sqlx::query_as("SELECT * FROM standby_sessions WHERE guild_id = $1 AND user_id = $2 AND ended_at IS NULL AND ends_at > now()")
+        .bind(gid)
+        .bind(user)
+        .fetch_optional(db)
+        .await
+}
+
 /// A missing row is created with the column defaults.
 pub async fn get_settings(db: &PgPool, gid: i64) -> sqlx::Result<StaffSettings> {
     sqlx::query("INSERT INTO staff_settings (guild_id) VALUES ($1) ON CONFLICT DO NOTHING").bind(gid).execute(db).await?;

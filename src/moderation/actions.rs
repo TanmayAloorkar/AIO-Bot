@@ -5,6 +5,7 @@ use crate::moderation::cases::{self, Actor, Case, CaseKind, NewCase};
 use crate::moderation::ladder::{self, LadderAction, LadderRule};
 use crate::moderation::perms::{is_absent, is_exempt_from_auto, member_facts};
 use crate::moderation::templates::{self, dm_kinds, TemplateVars};
+use crate::staff::store::active_standby;
 use crate::text::truncate;
 use crate::{settings, Data, Error, UserError};
 use chrono::{Duration, Utc};
@@ -199,6 +200,10 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
         jobs::schedule(&data.db, gid, JobKind::Unban, t.get() as i64, at).await?;
     }
 
+    let via_standby = match req.actor {
+        Actor::Moderator(id) => active_standby(&data.db, gid, id).await?.is_some(),
+        _ => false,
+    };
     let new_case = NewCase {
         guild_id: gid,
         kind: req.kind,
@@ -208,6 +213,7 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
         duration_secs: req.duration.map(|d| d.num_seconds()),
         expires_at,
         dm_failed,
+        via_standby,
     };
     let case = match (logs_case(req.log_case, new_case.kind), number) {
         (true, _) => record_or_log(ctx, data, number, new_case).await?,
