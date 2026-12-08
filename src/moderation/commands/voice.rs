@@ -98,6 +98,8 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
     if !bot.permissions.contains(need) {
         return Err(UserError("I don't have permission to do that.".into()).into());
     }
+    // Read before the Discord action so a DB error cannot leave an unrecorded action.
+    let via_standby = is_on_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?;
     let audit = format!("Voice action by {}", inv.user.name);
     let edit = match kind {
         CaseKind::VoiceDisconnect => EditMember::new().disconnect_member(),
@@ -106,7 +108,6 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
         _ => EditMember::new().voice_channel(dest.expect("move has a destination")),
     };
     guild_id.edit_member(inv.ctx, user, edit.audit_log_reason(&audit)).await.map_err(discord_error)?;
-    let via_standby = is_on_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?;
     let case = record_or_log(
         inv.ctx,
         inv.data,

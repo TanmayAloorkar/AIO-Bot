@@ -3,8 +3,10 @@ use crate::invoker::Invoker;
 use crate::logging::{send_log, LogCategory};
 use crate::moderation::cases::Actor;
 use crate::moderation::commands::log_footer;
-use crate::moderation::perms::{member_facts, require_manage_server, require_member};
+use crate::moderation::perms::{member_facts, MemberFacts, require_manage_server, require_member};
 use crate::reply::{self, Tone};
+use crate::staff::logic::is_substaff_only;
+use crate::staff::store::{get_settings as staff_settings, StaffSettings};
 use crate::safety::logic::{lockdown_overwrites, restore_plan};
 use crate::safety::store::{self, SavedOverwrite};
 use crate::{settings, Context, Data, Error, UserError};
@@ -277,10 +279,18 @@ pub async fn end(ctx: &serenity::Context, data: &Data, guild_id: GuildId, actor:
 }
 
 /// Manage Channels as a Discord permission (owner and Administrators pass); a mod role alone is not enough.
+/// Sub-staff never act on raw permissions, so lockdown is refused to them whatever they hold.
+fn manage_channels_ok(f: &MemberFacts, gs: &settings::GuildSettings, ss: &StaffSettings) -> bool {
+    !is_substaff_only(f, gs, ss)
+        && (f.is_owner || f.permissions.contains(Permissions::ADMINISTRATOR) || f.permissions.contains(Permissions::MANAGE_CHANNELS))
+}
+
 pub async fn require_manage_channels(inv: &Invoker<'_>) -> Result<(), Error> {
     let m = require_member(inv, inv.user.id).await?;
     let f = member_facts(inv.ctx, inv.guild_id, &m).await?;
-    if f.is_owner || f.permissions.contains(Permissions::ADMINISTRATOR) || f.permissions.contains(Permissions::MANAGE_CHANNELS) {
+    let gs = settings::get_or_create(&inv.data.db, inv.guild_id.get() as i64).await?;
+    let ss = staff_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
+    if manage_channels_ok(&f, &gs, &ss) {
         return Ok(());
     }
     Err(UserError("You need Manage Channels to use lockdown.".into()).into())
@@ -422,6 +432,17 @@ async fn cfg_message(ctx: Context<'_>, #[max_length = 1000] text: String) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lockdown_refuses_substaff() {
+        let gs = settings::GuildSettings::defaults(1);
+        let ss = StaffSettings { substaff_roles: vec![50], ..StaffSettings::defaults(1) };
+        let f = |perms, roles: Vec<u64>| MemberFacts { user_id: 1, is_owner: false, permissions: perms, role_ids: roles, top_role_position: 1 };
+        assert!(!manage_channels_ok(&f(Permissions::MANAGE_CHANNELS, vec![50]), &gs, &ss));
+        assert!(manage_channels_ok(&f(Permissions::MANAGE_CHANNELS, vec![]), &gs, &ss));
+        assert!(manage_channels_ok(&f(Permissions::ADMINISTRATOR, vec![50]), &gs, &ss));
+        assert!(!manage_channels_ok(&f(Permissions::empty(), vec![]), &gs, &ss));
+    }
 
     #[test]
     fn summary() {

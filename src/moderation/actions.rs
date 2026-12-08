@@ -151,6 +151,11 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
     };
     precheck(ctx, &req).await?;
     let gid = req.guild_id.get() as i64;
+    // Read before any Discord action so a DB error cannot leave an unrecorded action.
+    let via_standby = match req.actor {
+        Actor::Moderator(id) => is_on_standby(&data.db, gid, id).await?,
+        _ => false,
+    };
     let mut number = None;
     let mut dm_failed = false;
     if dm_kinds().contains(&req.kind) {
@@ -200,10 +205,6 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
         jobs::schedule(&data.db, gid, JobKind::Unban, t.get() as i64, at).await?;
     }
 
-    let via_standby = match req.actor {
-        Actor::Moderator(id) => is_on_standby(&data.db, gid, id).await?,
-        _ => false,
-    };
     let new_case = NewCase {
         guild_id: gid,
         kind: req.kind,

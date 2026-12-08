@@ -299,6 +299,14 @@ mod tests {
     }
 
     #[test]
+    fn non_staff_with_raw_perm_still_passes() {
+        let gs = GuildSettings::defaults(1);
+        let m = MemberFacts { permissions: PERM, ..facts(1, 5) };
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, None, false), Ok(()));
+        assert_eq!(gate_view(&m, &gs, &ss(50), PERM), Ok(()));
+    }
+
+    #[test]
     fn substaff_views_but_cannot_mutate() {
         let gs = GuildSettings::defaults(1);
         let s = ss(50);
