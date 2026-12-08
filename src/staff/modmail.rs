@@ -427,27 +427,36 @@ async fn dm_inner(ctx: &serenity::Context, data: &Data, msg: &Message) -> Result
             dm: Some((msg.channel_id.get() as i64, msg.id.get() as i64, a.id.get() as i64)),
         })
         .collect();
-    let (t, created) = store::open_or_append(&data.db, g, uid, &msg.content, &files).await?;
-    if created || (t.status == "waiting" && t.card_message.is_none()) {
-        // No card yet (new ticket, or an earlier post failed): post it; the receipt follows only a posted card, so the next DM retries.
-        post_card(ctx, data, &t, card_channel).await?;
-        if let Err(e) = msg.channel_id.send_message(&ctx.http, CreateMessage::new().embed(sent_to_staff())).await {
-            tracing::warn!("modmail receipt DM failed: {e}");
-        }
-        Ok(())
-    } else if t.status == "open" {
-        if let Err(e) = relay_member(ctx, data, &t, &msg.author, &msg.content, &msg.attachments).await {
-            // The channel was deleted while the bot was offline: close as "unknown" instead of failing on every DM.
-            if e.downcast_ref::<serenity::Error>().is_some_and(is_unknown_channel) {
-                return close(ctx, data, t.number, 0, None).await;
+    // Second pass only after a dead ticket channel was closed: the DM then starts a new ticket.
+    for rerouted in [false, true] {
+        let (t, created) = store::open_or_append(&data.db, g, uid, &msg.content, &files).await?;
+        if created || (t.status == "waiting" && t.card_message.is_none()) {
+            // No card yet (new ticket, or an earlier post failed): post it; the receipt follows only a posted card, so the next DM retries.
+            post_card(ctx, data, &t, card_channel).await?;
+            if let Err(e) = msg.channel_id.send_message(&ctx.http, CreateMessage::new().embed(sent_to_staff())).await {
+                tracing::warn!("modmail receipt DM failed: {e}");
             }
-            return Err(e);
+            return Ok(());
+        } else if t.status == "open" {
+            if let Err(e) = relay_member(ctx, data, &t, &msg.author, &msg.content, &msg.attachments).await {
+                // The channel was deleted while the bot was offline: close as "unknown" and re-route this DM, instead of failing on every DM.
+                if rerouted || !e.downcast_ref::<serenity::Error>().is_some_and(is_unknown_channel) {
+                    return Err(e);
+                }
+                store::drop_newest_member_message(&data.db, g, t.number).await?;
+                match close(ctx, data, t.number, 0, None).await {
+                    // Already closed by someone else: re-route all the same.
+                    Err(e) if !e.is::<UserError>() => return Err(e),
+                    _ => continue,
+                }
+            }
+            msg.react(ctx, ReactionType::Unicode("✅".into())).await?;
+            return Ok(());
+        } else {
+            return edit_card(ctx, data, &t, "Waiting".into()).await;
         }
-        msg.react(ctx, ReactionType::Unicode("✅".into())).await?;
-        Ok(())
-    } else {
-        edit_card(ctx, data, &t, "Waiting".into()).await
     }
+    Ok(())
 }
 
 /// A plain staff message in a ticket channel: stored as internal, never sent to the member.
@@ -722,7 +731,7 @@ async fn closed_card_for(data: &Data, t: &Ticket) -> Result<(CreateEmbed, Vec<Cr
 async fn edit_closed_card(ctx: &serenity::Context, data: &Data, t: &Ticket) -> Result<(), Error> {
     let (Some(ch), Some(m)) = (t.card_channel, t.card_message) else { return Ok(()) };
     let (e, rows) = closed_card_for(data, t).await?;
-    ChannelId::new(ch as u64).edit_message(&ctx.http, MessageId::new(m as u64), EditMessage::new().embed(e).components(rows)).await?;
+    ChannelId::new(ch as u64).edit_message(&ctx.http, MessageId::new(m as u64), EditMessage::new().content("").embed(e).components(rows)).await?;
     Ok(())
 }
 

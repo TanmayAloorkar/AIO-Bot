@@ -379,6 +379,13 @@ pub async fn add_message(db: &PgPool, gid: i64, number: i32, author: i64, kind: 
     Ok(id)
 }
 
+/// Deletes the ticket's newest member message (its files cascade). For a DM re-routed off a ticket whose channel died.
+/// shortcut: "newest" not "this DM", so two DMs racing the same dead channel may swap rows; return the message id from intake if that matters.
+pub async fn drop_newest_member_message(db: &PgPool, gid: i64, number: i32) -> sqlx::Result<bool> {
+    let q = "DELETE FROM ticket_messages WHERE id = (SELECT max(id) FROM ticket_messages WHERE guild_id=$1 AND number=$2 AND kind='member')";
+    Ok(sqlx::query(q).bind(gid).bind(number).execute(db).await?.rows_affected() > 0)
+}
+
 pub async fn messages(db: &PgPool, gid: i64, number: i32) -> sqlx::Result<Vec<(TicketMessage, Vec<StoredFile>)>> {
     let rows: Vec<(i64, i64, String, String, DateTime<Utc>)> =
         sqlx::query_as("SELECT id, author_id, kind, content, created_at FROM ticket_messages WHERE guild_id=$1 AND number=$2 ORDER BY id").bind(gid).bind(number).fetch_all(db).await?;

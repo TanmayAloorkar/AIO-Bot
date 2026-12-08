@@ -225,3 +225,15 @@ async fn close_then_purge_cascades_files(pool: PgPool) {
     let menus: Vec<i32> = sqlx::query_scalar("SELECT number FROM transcript_menus ORDER BY number").fetch_all(&pool).await.unwrap();
     assert_eq!(menus, vec![kept.number]);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn drop_newest_member_message_takes_only_the_last(pool: PgPool) {
+    let (t, _) = open_or_append(&pool, 1, 42, "first", &[]).await.unwrap();
+    add_message(&pool, 1, t.number, 9, MsgKind::Internal, "note", &[]).await.unwrap();
+    open_or_append(&pool, 1, 42, "second", &[nf("a.png")]).await.unwrap();
+    add_message(&pool, 1, t.number, 9, MsgKind::Internal, "later note", &[]).await.unwrap();
+    assert!(drop_newest_member_message(&pool, 1, t.number).await.unwrap());
+    let left: Vec<String> = messages(&pool, 1, t.number).await.unwrap().into_iter().map(|(m, _)| m.content).collect();
+    assert_eq!(left, ["first", "note", "later note"]);
+    assert!(files(&pool, 1, t.number).await.unwrap().is_empty());
+}
