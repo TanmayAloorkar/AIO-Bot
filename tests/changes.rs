@@ -1,0 +1,58 @@
+use aio_bot::changes::*;
+use chrono::{Duration, Utc};
+use sqlx::PgPool;
+
+struct Two {
+    a: i32,
+    b: i32,
+}
+
+impl Audited for Two {
+    const AREA: &'static str = "Test";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        vec![("a", self.a.to_string()), ("b", self.b.to_string())]
+    }
+}
+
+#[test]
+fn diff_lists_only_changed_fields() {
+    let d = diff(&Two { a: 1, b: 1 }, &Two { a: 1, b: 2 });
+    assert_eq!(d, vec![("b", "1".to_string(), "2".to_string())]);
+}
+
+fn by(user: i64, source: Source) -> ChangeBy {
+    ChangeBy { user, source }
+}
+
+async fn rec(pool: &PgPool, guild: i64, source: Source, key: &'static str) {
+    let mut c = pool.acquire().await.unwrap();
+    record(&mut c, guild, &by(5, source), "Test", &[(key, "x".into(), "y".into())]).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn record_and_list_newest_first(pool: PgPool) {
+    rec(&pool, 1, Source::Slash, "k1").await;
+    rec(&pool, 1, Source::Panel, "k2").await;
+    rec(&pool, 1, Source::Dashboard, "k3").await;
+    rec(&pool, 2, Source::Slash, "other").await;
+    let all = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
+    assert_eq!(all.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(), ["k3", "k2", "k1"]);
+    assert_eq!(all[0].source, "dashboard");
+    let older = list(&pool, 1, &ChangeFilter::default(), Some(all[0].id), 50).await.unwrap();
+    assert_eq!(older.len(), 2);
+    let panel = list(&pool, 1, &ChangeFilter { source: Some("panel".into()), ..Default::default() }, None, 50).await.unwrap();
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel[0].key, "k2");
+    assert_eq!(count_since(&pool, 1, Utc::now() - Duration::days(1)).await.unwrap(), 3);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prune_drops_old_rows(pool: PgPool) {
+    rec(&pool, 1, Source::Slash, "new").await;
+    rec(&pool, 1, Source::Slash, "old").await;
+    sqlx::query("UPDATE settings_changes SET at = now() - interval '181 days' WHERE key = 'old'").execute(&pool).await.unwrap();
+    assert_eq!(prune(&pool, Utc::now() - Duration::days(180)).await.unwrap(), 1);
+    let left = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].key, "new");
+}
