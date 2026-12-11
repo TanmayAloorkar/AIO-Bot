@@ -4,6 +4,7 @@ pub mod handle;
 pub mod ids;
 pub mod logic;
 pub mod modmail;
+pub mod standby;
 pub mod status;
 pub mod sticky;
 pub mod store;

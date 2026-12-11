@@ -1,6 +1,6 @@
 //! Router for `st:` buttons, selects and pop-ups, from the home guild or DMs.
 use super::ids::{BarBtn, StaffId};
-use super::{appeals, modmail, store};
+use super::{appeals, modmail, standby, store};
 use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{refused, BAR};
 use crate::{Data, Error, UserError};
@@ -140,6 +140,7 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             }
             Err(e) => refuse(ctx, ci, id, e).await,
         },
+        StaffId::StandbyEnd(_) | StaffId::StandbyBlock(_) | StaffId::StandbyExtend(_) => standby::on_button(ctx, data, ci, id).await,
         _ => say(ctx, ci, STALE).await,
     }
 }

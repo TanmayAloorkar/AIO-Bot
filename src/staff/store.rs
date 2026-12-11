@@ -68,6 +68,60 @@ pub async fn is_on_standby(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<boo
     Ok(active_standby(db, gid, user).await?.is_some())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct AlreadyActive;
+
+/// One open session per member: the partial unique index decides races.
+pub async fn start_standby(db: &PgPool, gid: i64, user: i64, reason: &str, ends: DateTime<Utc>) -> sqlx::Result<Result<StandbySession, AlreadyActive>> {
+    let row: Option<StandbySession> = sqlx::query_as(
+        "INSERT INTO standby_sessions (guild_id, user_id, reason, ends_at) VALUES ($1,$2,$3,$4) ON CONFLICT (guild_id, user_id) WHERE ended_at IS NULL DO NOTHING RETURNING *",
+    )
+    .bind(gid)
+    .bind(user)
+    .bind(reason)
+    .bind(ends)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.ok_or(AlreadyActive))
+}
+
+/// `None` when the session already ended.
+pub async fn extend_standby(db: &PgPool, id: i64, new_end: DateTime<Utc>) -> sqlx::Result<Option<StandbySession>> {
+    sqlx::query_as("UPDATE standby_sessions SET ends_at = $2 WHERE id = $1 AND ended_at IS NULL RETURNING *").bind(id).bind(new_end).fetch_optional(db).await
+}
+
+/// `None` when the session already ended.
+pub async fn end_standby(db: &PgPool, id: i64, how: &str, now: DateTime<Utc>) -> sqlx::Result<Option<StandbySession>> {
+    sqlx::query_as("UPDATE standby_sessions SET ended_at = $3, ended_how = $2 WHERE id = $1 AND ended_at IS NULL RETURNING *").bind(id).bind(how).bind(now).fetch_optional(db).await
+}
+
+/// Sessions not yet ended, even past their end time (the end job is still due).
+pub async fn active_sessions(db: &PgPool, gid: i64) -> sqlx::Result<Vec<StandbySession>> {
+    sqlx::query_as("SELECT * FROM standby_sessions WHERE guild_id = $1 AND ended_at IS NULL ORDER BY ends_at").bind(gid).fetch_all(db).await
+}
+
+pub async fn session(db: &PgPool, id: i64) -> sqlx::Result<Option<StandbySession>> {
+    sqlx::query_as("SELECT * FROM standby_sessions WHERE id = $1").bind(id).fetch_optional(db).await
+}
+
+pub async fn set_announce(db: &PgPool, id: i64, channel: i64, message: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE standby_sessions SET announce_channel = $2, announce_message = $3 WHERE id = $1").bind(id).bind(channel).bind(message).execute(db).await?;
+    Ok(())
+}
+
+/// True when the member was newly blocked.
+pub async fn standby_block(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("INSERT INTO standby_blocks (guild_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(gid).bind(user).execute(db).await?.rows_affected() > 0)
+}
+
+pub async fn standby_unblock(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("DELETE FROM standby_blocks WHERE guild_id = $1 AND user_id = $2").bind(gid).bind(user).execute(db).await?.rows_affected() > 0)
+}
+
+pub async fn standby_blocked(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM standby_blocks WHERE guild_id = $1 AND user_id = $2)").bind(gid).bind(user).fetch_one(db).await
+}
+
 /// A missing row is created with the column defaults.
 pub async fn get_settings(db: &PgPool, gid: i64) -> sqlx::Result<StaffSettings> {
     sqlx::query("INSERT INTO staff_settings (guild_id) VALUES ($1) ON CONFLICT DO NOTHING").bind(gid).execute(db).await?;

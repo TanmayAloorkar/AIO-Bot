@@ -1,5 +1,6 @@
 //! `/reply`, `/anon-reply`, `/modmail close|block|unblock|history`, `/snippet add|remove|list`. Each has a `*_core` the panel reuses.
 use super::modmail::{self, NOT_TICKET};
+use super::standby;
 use super::store::{self, SnippetFull};
 use crate::invoker::Invoker;
 use crate::moderation::perms::{authorize, authorize_view};
@@ -160,4 +161,41 @@ async fn snippet_remove(ctx: Context<'_>, #[description = "Snippet name"] name: 
 async fn snippet_list(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     reply::send(ctx, snippet_list_core(&Invoker::from_poise(ctx)?).await?).await
+}
+
+/// Standby mode for sub-staff.
+#[poise::command(slash_command, guild_only, subcommands("standby_on", "standby_off", "standby_unblock"))]
+pub async fn standby(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Go on Standby.
+#[poise::command(slash_command, guild_only, rename = "on")]
+async fn standby_on(
+    ctx: Context<'_>,
+    #[description = "Why you're on Standby"]
+    #[max_length = 500]
+    reason: String,
+    #[description = "How long, like 30m or 2h (default 1h)"] duration: Option<String>,
+    #[description = "Who to start it for (Manage Server only)"] member: Option<User>,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    let mins = duration.as_deref().map(|d| crate::duration::parse_duration(d).map(|d| d.num_minutes())).transpose()?;
+    let inv = Invoker::from_poise(ctx)?;
+    let who = member.map_or(inv.user.id, |u| u.id);
+    reply::send(ctx, standby::start(&inv, who, mins, reason).await?).await
+}
+
+/// End your Standby.
+#[poise::command(slash_command, guild_only, rename = "off")]
+async fn standby_off(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, standby::off(&Invoker::from_poise(ctx)?).await?).await
+}
+
+/// Let a blocked member use Standby again.
+#[poise::command(slash_command, guild_only, rename = "unblock")]
+async fn standby_unblock(ctx: Context<'_>, #[description = "Who to unblock"] member: User) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, standby::unblock(&Invoker::from_poise(ctx)?, member.id).await?).await
 }

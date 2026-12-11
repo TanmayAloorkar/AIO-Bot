@@ -41,7 +41,19 @@ pub async fn run(ctx: serenity::Context, data: Data) {
 }
 
 async fn run_job(ctx: &serenity::Context, data: &Data, job: Job) {
-    let JobKind::Unban = job.kind;
+    match job.kind {
+        JobKind::Unban => unban(ctx, data, job).await,
+        JobKind::StandbyEnd | JobKind::StandbyWarn => {
+            if crate::staff::standby::on_job(ctx, data, &job).await {
+                if let Err(e) = jobs::mark_done(&data.db, job.id).await {
+                    tracing::warn!("scheduler: marking job {} done failed: {e}", job.id);
+                }
+            }
+        }
+    }
+}
+
+async fn unban(ctx: &serenity::Context, data: &Data, job: Job) {
     let (g, t) = (GuildId::new(job.guild_id as u64), UserId::new(job.target_id as u64));
     match ctx.http.remove_ban(g, t, Some(REASON)).await {
         Ok(()) => {

@@ -24,3 +24,14 @@ async fn cancel_removes_pending_for_target_only(pool: PgPool) {
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].target_id, 101);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn standby_kinds_round_trip(pool: PgPool) {
+    let past = Utc::now() - Duration::minutes(1);
+    schedule(&pool, 1, JobKind::StandbyEnd, 7, past).await.unwrap();
+    schedule(&pool, 1, JobKind::StandbyWarn, 7, past).await.unwrap();
+    let kinds: Vec<_> = due(&pool, Utc::now()).await.unwrap().into_iter().map(|j| j.kind).collect();
+    assert!(kinds.contains(&JobKind::StandbyEnd) && kinds.contains(&JobKind::StandbyWarn));
+    assert_eq!(cancel(&pool, 1, JobKind::StandbyWarn, 7).await.unwrap(), 1);
+    assert_eq!(due(&pool, Utc::now()).await.unwrap().len(), 1);
+}

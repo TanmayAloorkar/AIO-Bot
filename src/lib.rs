@@ -39,7 +39,7 @@ impl std::error::Error for UserError {}
 pub fn all_commands() -> Vec<poise::Command<Data, Error>> {
     {
         use moderation::commands::{cases, punish::*};
-        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), staff::commands::reply_cmd(), staff::commands::anon_reply(), staff::commands::modmail(), staff::commands::snippet(), healthcheck()]
+        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), staff::commands::reply_cmd(), staff::commands::anon_reply(), staff::commands::modmail(), staff::commands::snippet(), staff::commands::standby(), healthcheck()]
     }
 }
 
@@ -79,12 +79,15 @@ mod tests {
     #[test]
     fn registers_staff() {
         let all = super::all_commands();
-        for n in ["reply", "anon-reply", "snippet"] {
+        for n in ["reply", "anon-reply", "snippet", "standby"] {
             assert!(all.iter().any(|c| c.name == n), "{n}");
         }
         let snippet = all.iter().find(|c| c.name == "snippet").unwrap();
         let subs: Vec<&str> = snippet.subcommands.iter().map(|c| &*c.name).collect();
         assert_eq!(subs, ["add", "remove", "list"]);
+        let standby = all.iter().find(|c| c.name == "standby").unwrap();
+        let subs: Vec<&str> = standby.subcommands.iter().map(|c| &*c.name).collect();
+        assert_eq!(subs, ["on", "off", "unblock"]);
     }
 
     #[test]

@@ -48,6 +48,9 @@ pub async fn event_handler(
             antinuke::on_entry(ctx, data, *guild_id, entry).await
         }
         serenity::FullEvent::GuildMemberUpdate { old_if_available, new, event } => {
+            if let Some(m) = new {
+                crate::staff::standby::on_member_update(ctx, data, m).await;
+            }
             let now = event.nick.as_deref().or(event.user.global_name.as_deref()).unwrap_or(&event.user.name);
             // No old copy: cannot tell what changed, so check anyway.
             if old_if_available.as_ref().is_none_or(|o| o.display_name() != now) {

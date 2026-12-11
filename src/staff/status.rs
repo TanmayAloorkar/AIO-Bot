@@ -15,6 +15,9 @@ pub async fn ping(ctx: &serenity::Context, data: &Data, gid: GuildId, audience: 
     }
 }
 
+/// Re-renders the status board. Task 9 implements it; standby calls it on start, extend and end.
+pub async fn refresh_board(_ctx: &serenity::Context, _data: &Data, _gid: GuildId) {}
+
 async fn targets(ctx: &serenity::Context, data: &Data, gid: GuildId, audience: Audience) -> Result<Ping, Error> {
     let g = gid.get() as i64;
     let ss = store::get_settings(&data.db, g).await?;

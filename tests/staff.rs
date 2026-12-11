@@ -276,3 +276,46 @@ async fn deny_then_cooldown(pool: PgPool) {
     assert_eq!(at(now + Duration::days(6)), 0);
     assert_eq!(at(now + Duration::days(7) + Duration::seconds(1)), 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn standby_one_active_per_user(pool: PgPool) {
+    let ends = Utc::now() + Duration::hours(1);
+    let s = start_standby(&pool, 1, 5, "r", ends).await.unwrap().unwrap();
+    assert!(start_standby(&pool, 1, 5, "again", ends).await.unwrap().is_err());
+    // Other member and other guild are independent.
+    assert!(start_standby(&pool, 1, 6, "r", ends).await.unwrap().is_ok());
+    assert!(start_standby(&pool, 2, 5, "r", ends).await.unwrap().is_ok());
+    assert_eq!(active_sessions(&pool, 1).await.unwrap().len(), 2);
+    // Ended: a new one may start.
+    end_standby(&pool, s.id, "self", Utc::now()).await.unwrap().unwrap();
+    assert!(start_standby(&pool, 1, 5, "next", ends).await.unwrap().is_ok());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn standby_end_is_once_and_extend_needs_open(pool: PgPool) {
+    let ends = Utc::now() + Duration::hours(1);
+    let s = start_standby(&pool, 1, 5, "r", ends).await.unwrap().unwrap();
+    let longer = ends + Duration::minutes(30);
+    assert_eq!(extend_standby(&pool, s.id, longer).await.unwrap().unwrap().ends_at.timestamp(), longer.timestamp());
+    let e = end_standby(&pool, s.id, "admin", Utc::now()).await.unwrap().unwrap();
+    assert_eq!(e.ended_how.as_deref(), Some("admin"));
+    assert!(end_standby(&pool, s.id, "expired", Utc::now()).await.unwrap().is_none());
+    assert!(extend_standby(&pool, s.id, longer).await.unwrap().is_none());
+    assert_eq!(session(&pool, s.id).await.unwrap().unwrap().ended_how.as_deref(), Some("admin"));
+    assert!(active_sessions(&pool, 1).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn standby_blocks_and_announce(pool: PgPool) {
+    assert!(!standby_blocked(&pool, 1, 5).await.unwrap());
+    assert!(standby_block(&pool, 1, 5).await.unwrap());
+    assert!(!standby_block(&pool, 1, 5).await.unwrap());
+    assert!(standby_blocked(&pool, 1, 5).await.unwrap());
+    assert!(!standby_blocked(&pool, 2, 5).await.unwrap());
+    assert!(standby_unblock(&pool, 1, 5).await.unwrap());
+    assert!(!standby_unblock(&pool, 1, 5).await.unwrap());
+    let s = start_standby(&pool, 1, 5, "r", Utc::now() + Duration::hours(1)).await.unwrap().unwrap();
+    set_announce(&pool, s.id, 7, 8).await.unwrap();
+    let s = session(&pool, s.id).await.unwrap().unwrap();
+    assert_eq!((s.announce_channel, s.announce_message), (Some(7), Some(8)));
+}
