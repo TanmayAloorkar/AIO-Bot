@@ -3,7 +3,8 @@ use crate::logging::{case_embed, send_log, CaseEvent, LogCategory};
 use crate::moderation::cases::{self, Actor, Case};
 use crate::moderation::commands::{log_footer, username};
 use crate::moderation::notes;
-use crate::moderation::perms::{authorize, authorize_view};
+use crate::moderation::access::CommandKey;
+use crate::moderation::perms::{authorize_key, authorize_view};
 use crate::reply::{self, done, list, Tone};
 use crate::settings;
 use crate::text::truncate;
@@ -87,7 +88,7 @@ pub async fn case_reason_core(inv: &Invoker<'_>, number: i32, text: String) -> R
     let g = inv.guild_id;
     let db = &inv.data.db;
     let existing = cases::get(db, g.get() as i64, number).await?.ok_or_else(|| not_found("Case"))?;
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(UserId::new(existing.target_id as u64))).await?;
+    authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(UserId::new(existing.target_id as u64)), CommandKey::CaseEdit).await?;
     let c = cases::set_reason(db, g.get() as i64, number, Some(text.clone())).await?.ok_or_else(|| not_found("Case"))?;
     send_log(&inv.ctx.http, db, g, LogCategory::ModActions, case_embed(&c, CaseEvent::ReasonEdited)).await;
     Ok(done(Tone::Records, &format!("✏️ Case #{number} reason updated"), &[("Reason", text)], log_footer(inv).await.as_deref()))
@@ -104,7 +105,7 @@ pub async fn case_remove_core(inv: &Invoker<'_>, number: i32) -> Result<CreateEm
     let db = &inv.data.db;
     let gone = || UserError("Case not found or already removed.".into());
     let existing = cases::get(db, g.get() as i64, number).await?.ok_or_else(gone)?;
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(UserId::new(existing.target_id as u64))).await?;
+    authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(UserId::new(existing.target_id as u64)), CommandKey::CaseEdit).await?;
     let by = inv.user.id.get() as i64;
     let c = cases::soft_remove(db, g.get() as i64, number, by).await?.ok_or_else(gone)?;
     send_log(&inv.ctx.http, db, g, LogCategory::ModActions, case_embed(&c, CaseEvent::Removed { by })).await;
@@ -158,7 +159,7 @@ pub async fn note_add(ctx: Context<'_>, user: User, #[max_length = 1000] text: S
 }
 
 pub async fn note_add_core(inv: &Invoker<'_>, user: UserId, text: String) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_key(inv, Permissions::MODERATE_MEMBERS, None, CommandKey::NoteAdd).await?;
     let n = notes::add(&inv.data.db, inv.guild_id.get() as i64, user.get() as i64, inv.user.id.get() as i64, &text).await?;
     let title = format!("📝 Note added for {}", username(inv, user).await);
     Ok(done(Tone::Records, &title, &[("Note", format!("#{}", n.id)), ("Text", text)], None))
@@ -210,7 +211,7 @@ pub async fn note_remove(ctx: Context<'_>, #[min = 1] id: i64) -> Result<(), Err
 }
 
 pub async fn note_remove_core(inv: &Invoker<'_>, id: i64) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_key(inv, Permissions::MODERATE_MEMBERS, None, CommandKey::NoteRemove).await?;
     if !notes::remove(&inv.data.db, inv.guild_id.get() as i64, id).await? {
         return Err(not_found("Note"));
     }

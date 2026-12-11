@@ -365,7 +365,7 @@ pub async fn mark_card(ctx: &serenity::Context, _data: &Data, row: &QuarantineRo
 }
 
 pub async fn quarantine_core(inv: &Invoker<'_>, user: UserId, reason: String) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), crate::moderation::access::CommandKey::Quarantine).await?;
     let member = require_member(inv, user).await?;
     let actor = Actor::Moderator(inv.user.id.get() as i64);
     enter(inv.ctx, inv.data, inv.guild_id, &member, QuarantineReason::Manual, actor, Some(reason.clone()), None).await?;
@@ -374,7 +374,7 @@ pub async fn quarantine_core(inv: &Invoker<'_>, user: UserId, reason: String) ->
 }
 
 pub async fn release_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), crate::moderation::access::CommandKey::Quarantine).await?;
     if !release(inv.ctx, inv.data, inv.guild_id, user, Actor::Moderator(inv.user.id.get() as i64)).await? {
         return Err(UserError(NOT_QUARANTINED.into()).into());
     }

@@ -3,6 +3,7 @@ use crate::duration::format_duration;
 use crate::invoker::Invoker;
 use crate::logging::{self, LogCategory};
 use crate::moderation::cases::CaseKind;
+use crate::moderation::access::{self, CommandKey};
 use crate::moderation::ladder::{self, LadderRule};
 use crate::moderation::nickname::validate_filter_config;
 use crate::moderation::perms::require_manage_server;
@@ -210,4 +211,62 @@ pub async fn settings_summary(inv: &Invoker<'_>) -> Result<Vec<String>, Error> {
         format!("**Warn decay** {decay}"),
         format!("**Name filter** {} · {} words", on_off(s.nick_filter_enabled), s.filtered_words.len()),
     ])
+}
+
+/// Per-command access: one line per command, its roles after any override.
+pub async fn permissions_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    let s = load(inv).await?;
+    let o = access::load(&inv.data.db, gid(inv)).await?;
+    Ok(crate::reply::list(Tone::Config, "🎚️ Command access", Some(&permissions_lines(&o, &s.mod_roles)), &[]))
+}
+
+pub fn permissions_lines(o: &access::Overrides, mod_roles: &[i64]) -> String {
+    CommandKey::ALL
+        .iter()
+        .map(|k| {
+            let who = if o.0.contains_key(k) { role_mentions(&access::roles_for(o, *k, mod_roles)) } else { "all mod roles".into() };
+            format!("**{}** {who}", k.label())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Sets which mod roles may run `cmd`. Every role must be a mod role; all of them means no override.
+pub async fn permissions_set(inv: &Invoker<'_>, cmd: CommandKey, roles: Vec<RoleId>) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    let s = load(inv).await?;
+    let mut ids: Vec<i64> = vec![];
+    for r in roles {
+        let id = r.get() as i64;
+        if !s.mod_roles.contains(&id) {
+            return Err(UserError(format!("<@&{id}> isn't a moderator role. Add it with /config modroles add first.")).into());
+        }
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let all = s.mod_roles.iter().all(|r| ids.contains(r));
+    access::set(&inv.data.db, gid(inv), cmd, (!all).then(|| ids.clone()), &inv.by()).await?;
+    let who = if all { "all mod roles".to_string() } else if ids.is_empty() { "none (Discord permission only)".into() } else { role_mentions(&ids) };
+    Ok(done(Tone::Config, &format!("🎚️ {} access saved", cmd.label()), &[("Mod roles", who)], None))
+}
+
+/// Adds or removes one mod role from `cmd`'s list.
+pub async fn permissions_toggle(inv: &Invoker<'_>, cmd: CommandKey, role: RoleId, allow: bool) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    let s = load(inv).await?;
+    let o = access::load(&inv.data.db, gid(inv)).await?;
+    let mut now: Vec<RoleId> = access::roles_for(&o, cmd, &s.mod_roles).into_iter().map(|r| RoleId::new(r as u64)).collect();
+    now.retain(|r| *r != role);
+    if allow {
+        now.push(role);
+    }
+    permissions_set(inv, cmd, now).await
+}
+
+pub async fn permissions_reset(inv: &Invoker<'_>, cmd: CommandKey) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    access::set(&inv.data.db, gid(inv), cmd, None, &inv.by()).await?;
+    Ok(done(Tone::Config, &format!("🎚️ {} access reset", cmd.label()), &[("Mod roles", "all mod roles".into())], None))
 }

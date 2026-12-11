@@ -102,7 +102,7 @@ const RECORDS: &[Group] = &[
 type ConfigItem = (Page, &'static str, &'static str);
 
 const CONFIG: &[(&str, &[ConfigItem])] = &[
-    ("People", &[(Page::ModRoles, "🛡️ Mod roles", "Who can use moderation."), (Page::Protected, "🔒 Protected", "Roles mods can't act on.")]),
+    ("People", &[(Page::ModRoles, "🛡️ Mod roles", "Who can use moderation."), (Page::Protected, "🔒 Protected", "Roles mods can't act on."), (Page::Permissions, "🎚️ Command access", "Which mod roles run each command.")]),
     ("Messages & logs", &[(Page::Logs, "📋 Log channels", "Where each kind of log goes."), (Page::Dm, "✉️ DM messages", "What members are told when punished.")]),
     ("Rules", &[(Page::Ladder, "📈 Ladder", "Auto-punish after N warnings."), (Page::Decay, "⏱️ Warn decay", "Old warnings stop counting."), (Page::Filter, "🚫 Name filter", "Reset bad nicknames.")]),
     (

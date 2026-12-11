@@ -85,3 +85,16 @@ fn source_names() {
     assert_eq!(Source::Panel.as_str(), "panel");
     assert_eq!(Source::Slash.as_str(), "/config");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn overrides_set_load_reset(pool: PgPool) {
+    use aio_bot::moderation::access::{load, set, CommandKey};
+    set(&pool, 1, CommandKey::Kick, Some(vec![2]), &by(5, Source::Dashboard)).await.unwrap();
+    assert_eq!(load(&pool, 1).await.unwrap().0.get(&CommandKey::Kick), Some(&vec![2]));
+    set(&pool, 1, CommandKey::Kick, None, &by(5, Source::Slash)).await.unwrap();
+    assert!(load(&pool, 1).await.unwrap().0.is_empty());
+    let rows = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[1].area.as_str(), rows[1].key.as_str(), rows[1].old.as_str(), rows[1].new.as_str(), rows[1].source.as_str()), ("Permissions", "/kick", "all mod roles", "<@&2>", "dashboard"));
+    assert_eq!(rows[0].new, "all mod roles");
+}

@@ -1,6 +1,7 @@
 use crate::duration::parse_duration;
 use crate::invoker::Invoker;
 use crate::logging::{self, LogCategory};
+use crate::moderation::access::CommandKey;
 use crate::moderation::cases::CaseKind;
 use crate::moderation::commands::config_core::{self as core, describe_rule, role_mentions, RoleList};
 use crate::moderation::ladder::{self, LadderAction, LadderRule};
@@ -25,7 +26,7 @@ async fn manage_guild(ctx: Context<'_>) -> Result<bool, Error> {
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("modroles", "protected", "logs", "dm", "ladder", "decay", "nickwords", "nickfilter", "panel", "quarantine", "verification", "lockdown", "staff"),
+    subcommands("modroles", "protected", "logs", "dm", "ladder", "decay", "nickwords", "nickfilter", "panel", "quarantine", "verification", "lockdown", "staff", "permissions"),
     default_member_permissions = "MANAGE_GUILD",
     check = "manage_guild"
 )]
@@ -638,4 +639,38 @@ async fn st_appeals_off(ctx: Context<'_>) -> Result<(), Error> {
 #[poise::command(slash_command, guild_only, rename = "view")]
 async fn st_view(ctx: Context<'_>) -> Result<(), Error> {
     reply::send(ctx, staff_cfg::view(&Invoker::from_poise(ctx)?).await?).await
+}
+
+/// Which mod roles may run each moderation command.
+#[poise::command(slash_command, guild_only, subcommands("perm_view", "perm_allow", "perm_deny", "perm_reset"))]
+pub async fn permissions(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Show which mod roles run each command.
+#[poise::command(slash_command, guild_only, rename = "view")]
+pub async fn perm_view(ctx: Context<'_>) -> Result<(), Error> {
+    let inv = Invoker::from_poise(ctx)?;
+    reply::send(ctx, core::permissions_view(&inv).await?).await
+}
+
+/// Let a mod role run a command.
+#[poise::command(slash_command, guild_only, rename = "allow")]
+pub async fn perm_allow(ctx: Context<'_>, command: CommandKey, role: Role) -> Result<(), Error> {
+    let inv = Invoker::from_poise(ctx)?;
+    reply::send(ctx, core::permissions_toggle(&inv, command, role.id, true).await?).await
+}
+
+/// Stop a mod role from running a command.
+#[poise::command(slash_command, guild_only, rename = "deny")]
+pub async fn perm_deny(ctx: Context<'_>, command: CommandKey, role: Role) -> Result<(), Error> {
+    let inv = Invoker::from_poise(ctx)?;
+    reply::send(ctx, core::permissions_toggle(&inv, command, role.id, false).await?).await
+}
+
+/// Let every mod role run a command again.
+#[poise::command(slash_command, guild_only, rename = "reset")]
+pub async fn perm_reset(ctx: Context<'_>, command: CommandKey) -> Result<(), Error> {
+    let inv = Invoker::from_poise(ctx)?;
+    reply::send(ctx, core::permissions_reset(&inv, command).await?).await
 }
