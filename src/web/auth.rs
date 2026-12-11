@@ -12,6 +12,12 @@ use poise::serenity_prelude::{self as serenity, Permissions, UserId};
 use std::collections::HashMap;
 
 pub const COOKIE: &str = "ellyith_session";
+/// Holds the OAuth `state` this browser started with, so a callback link from someone else is refused.
+const STATE_COOKIE: &str = "ellyith_oauth";
+
+fn state_cookie(value: &str, max_age: u32, secure: bool) -> String {
+    format!("{STATE_COOKIE}={value}; HttpOnly; SameSite=Lax; Path=/auth; Max-Age={max_age}{}", if secure { "; Secure" } else { "" })
+}
 
 /// Owner, Administrator, or one of the dashboard roles (spec §6.1). Mod roles alone are not enough.
 pub fn may_enter(f: &MemberFacts, dashboard_roles: &[i64]) -> bool {
@@ -153,7 +159,7 @@ pub async fn start(State(state): State<WebState>) -> Response {
         url_enc(&s),
         url_enc(&redirect_uri(&state))
     );
-    Redirect::to(&url).into_response()
+    ([(header::SET_COOKIE, state_cookie(&s, 600, state.cfg.secure_cookie))], Redirect::to(&url)).into_response()
 }
 
 fn refused_sign_in() -> Response {
@@ -183,9 +189,23 @@ async fn discord_user(state: &WebState, code: &str) -> Result<u64, String> {
     me["id"].as_str().and_then(|i| i.parse().ok()).ok_or_else(|| "no user id in Discord's reply".into())
 }
 
-pub async fn callback(State(state): State<WebState>, Query(q): Query<HashMap<String, String>>) -> Response {
-    // The state is checked (and used up) before anything else, so a forged callback does nothing.
+pub async fn callback(State(state): State<WebState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    let mut r = callback_inner(&state, &headers, &q).await;
+    if let Ok(v) = state_cookie("", 0, state.cfg.secure_cookie).parse() {
+        r.headers_mut().append(header::SET_COOKIE, v);
+    }
+    r
+}
+
+async fn callback_inner(state: &WebState, headers: &HeaderMap, q: &HashMap<String, String>) -> Response {
+    let state = state.clone();
+    // The state must be the one this browser started with, and is used up before anything else,
+    // so a forged or forwarded callback does nothing.
     let Some(s) = q.get("state") else { return refused_sign_in() };
+    let mine = headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(|h| cookie_value(h, STATE_COOKIE));
+    if mine != Some(s.as_str()) {
+        return refused_sign_in();
+    }
     match store::take_state(&state.db, s).await {
         Ok(true) => {}
         Ok(false) => return refused_sign_in(),

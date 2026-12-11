@@ -163,3 +163,25 @@ async fn daily_prune_keeps_recent(pool: PgPool) {
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM automod_hits").fetch_one(&pool).await.unwrap();
     assert_eq!(left, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn callback_needs_state_from_this_browser(pool: PgPool) {
+    let base = serve(WebState { cfg: Arc::new(cfg()), db: pool, bot: None }).await;
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let start = client.get(format!("{base}/auth/start")).send().await.unwrap();
+    let cookie = start.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let to = start.headers()["location"].to_str().unwrap().to_string();
+    let state = to.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
+    // Someone else's valid state, without this browser's cookie: refused (login CSRF).
+    let r = client.get(format!("{base}/auth/callback?code=x&state={state}")).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    // A fresh start in the same browser passes the binding (then stops: no bot in this test).
+    let start = client.get(format!("{base}/auth/start")).send().await.unwrap();
+    let cookie2 = start.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let to = start.headers()["location"].to_str().unwrap().to_string();
+    let state2 = to.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string();
+    assert_ne!(cookie, cookie2);
+    let r = client.get(format!("{base}/auth/callback?code=x&state={state2}")).header("cookie", &cookie2).send().await.unwrap();
+    assert_eq!(r.status(), 503);
+    assert!(r.headers()["set-cookie"].to_str().unwrap().contains("Max-Age=0"), "binding cookie cleared");
+}
