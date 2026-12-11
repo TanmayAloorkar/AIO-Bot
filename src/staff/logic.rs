@@ -358,25 +358,25 @@ pub struct StaffHealth {
 
 /// Health check problems for the staff tools (spec §9).
 pub fn staff_health(h: &StaffHealth) -> Vec<crate::safety::logic::HealthLine> {
-    use crate::safety::logic::Health::Warn;
+    use crate::safety::logic::{FixPage, Health::Warn};
     let mut v = vec![];
     if h.modmail_on && h.no_modmail_roles {
-        v.push((Warn, "Modmail roles".into(), "Modmail is on but no modmail role is set".into()));
+        v.push((Warn, "Modmail roles".into(), "Modmail is on but no modmail role is set".into(), Some(FixPage::Staff)));
     }
     if h.modmail_channel_missing || h.staff_channel_missing {
-        v.push((Warn, "Staff channels".into(), "Modmail/staff channel missing".into()));
+        v.push((Warn, "Staff channels".into(), "Modmail/staff channel missing".into(), Some(FixPage::Staff)));
     }
     if h.modmail_on && h.category_no_manage {
-        v.push((Warn, "Ticket category".into(), "Bot lacks Manage Channels in the ticket category".into()));
+        v.push((Warn, "Ticket category".into(), "Bot lacks Manage Channels in the ticket category".into(), Some(FixPage::Staff)));
     }
     if h.standby_role_above_bot {
-        v.push((Warn, "Standby role".into(), "Standby role is above the bot's highest role".into()));
+        v.push((Warn, "Standby role".into(), "Standby role is above the bot's highest role".into(), Some(FixPage::Staff)));
     }
     if !h.standby_excess.is_empty() {
-        v.push((Warn, "Standby role".into(), format!("Standby role has more permissions than the allowed commands need ({})", h.standby_excess.get_permission_names().join(", "))));
+        v.push((Warn, "Standby role".into(), format!("Standby role has more permissions than the allowed commands need ({})", h.standby_excess.get_permission_names().join(", ")), Some(FixPage::Staff)));
     }
     if !h.presence_ok {
-        v.push((Warn, "Presence".into(), "Presence Intent is off: auto-unavailable disabled".into()));
+        v.push((Warn, "Presence".into(), "Presence Intent is off: auto-unavailable disabled".into(), Some(FixPage::DiscordPortal)));
     }
     v
 }
@@ -425,14 +425,14 @@ mod tests {
         let ok = StaffHealth { modmail_on: true, no_modmail_roles: false, modmail_channel_missing: false, staff_channel_missing: false, category_no_manage: false, standby_role_above_bot: false, standby_excess: Permissions::empty(), presence_ok: true };
         assert!(staff_health(&ok).is_empty());
         let bad = StaffHealth { no_modmail_roles: true, modmail_channel_missing: true, staff_channel_missing: true, category_no_manage: true, standby_role_above_bot: true, standby_excess: Permissions::BAN_MEMBERS, presence_ok: false, ..ok };
-        let texts: Vec<String> = staff_health(&bad).into_iter().map(|(_, l, t)| format!("{l} {t}")).collect();
+        let texts: Vec<String> = staff_health(&bad).into_iter().map(|(_, l, t, _)| format!("{l} {t}")).collect();
         let all = texts.join("|");
         for want in ["Modmail is on but no modmail role is set", "Modmail/staff channel missing", "Bot lacks Manage Channels in the ticket category", "Standby role is above the bot's highest role", "Standby role has more permissions than the allowed commands need", "Presence Intent is off: auto-unavailable disabled"] {
             assert!(all.contains(want), "{want} in {all}");
         }
         // Modmail off: modmail lines don't apply.
         let off = StaffHealth { modmail_on: false, ..bad };
-        assert!(!staff_health(&off).iter().any(|(_, _, t)| t.contains("no modmail role")));
+        assert!(!staff_health(&off).iter().any(|(_, _, t, _)| t.contains("no modmail role")));
     }
     use crate::moderation::cases::Actor;
     use chrono::TimeZone;

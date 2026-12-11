@@ -63,3 +63,13 @@ async fn scam_domains_replace(pool: PgPool) {
     save_scam_domains(&pool, &["c.com".into(), "c.com".into()]).await.unwrap();
     assert_eq!(load_scam_domains(&pool).await.unwrap(), vec!["c.com".to_string()]);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn count_hit_accumulates(pool: PgPool) {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+    count_hit(&pool, 1, &[RuleKind::FastMessages], day).await.unwrap();
+    count_hit(&pool, 1, &[RuleKind::FastMessages, RuleKind::Links], day).await.unwrap();
+    let rows: Vec<(String, i32)> = sqlx::query_as("SELECT kind, hits FROM automod_hits WHERE guild_id = 1 ORDER BY kind").fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, vec![(RuleKind::FastMessages.as_str().to_string(), 2), (RuleKind::Links.as_str().to_string(), 1)]);
+    assert_eq!(prune_hits(&pool, day + chrono::Duration::days(1)).await.unwrap(), 2);
+}

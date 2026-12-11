@@ -442,6 +442,10 @@ async fn is_exempt(ctx: &serenity::Context, data: &Data, guild: GuildId, user: U
 /// Delete first, then punish; one notice and one log entry per trigger.
 async fn act(ctx: &serenity::Context, data: &Data, guild: GuildId, user: UserId, m: &MsgFacts, d: Decision) {
     delete_all(&ctx.http, &d.delete).await;
+    // Logged, not returned: a missed count must never stop the action.
+    if let Err(e) = super::store::count_hit(&data.db, guild.get() as i64, &d.rules, chrono::Utc::now().date_naive()).await {
+        tracing::warn!("counting automod hits failed: {e}");
+    }
     let result = match punishment(d.action) {
         None => Ok(None),
         Some(kind) => execute(

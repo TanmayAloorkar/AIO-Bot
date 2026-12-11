@@ -109,3 +109,21 @@ pub async fn save_scam_domains(db: &PgPool, domains: &[String]) -> Result<(), sq
 pub async fn load_scam_domains(db: &PgPool) -> Result<Vec<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT domain FROM automod_scam_domains ORDER BY domain").fetch_all(db).await
 }
+
+/// Counts one action for each rule that fired, on `day` (dashboard overview, kept 90 days).
+pub async fn count_hit(db: &PgPool, guild: i64, kinds: &[RuleKind], day: chrono::NaiveDate) -> Result<(), sqlx::Error> {
+    for k in kinds {
+        sqlx::query("INSERT INTO automod_hits (guild_id, day, kind, hits) VALUES ($1,$2,$3,1) ON CONFLICT (guild_id, day, kind) DO UPDATE SET hits = automod_hits.hits + 1")
+            .bind(guild)
+            .bind(day)
+            .bind(k.as_str())
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Drops counts from before `before`.
+pub async fn prune_hits(db: &PgPool, before: chrono::NaiveDate) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM automod_hits WHERE day < $1").bind(before).execute(db).await?.rows_affected())
+}

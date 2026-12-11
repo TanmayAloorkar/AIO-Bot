@@ -11,7 +11,7 @@ use poise::serenity_prelude::{ChannelId, CreateEmbed, MfaLevel, Permissions, Rol
 
 fn lines(v: &[HealthLine]) -> String {
     v.iter()
-        .map(|(h, label, text)| {
+        .map(|(h, label, text, _)| {
             let mark = match h {
                 Health::Bad => "✖",
                 Health::Warn => "⚠",
@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn render_all_good() {
-        let e = f(render(vec![], vec![(Ok, "Mod roles".into(), "Mod".into())]));
+        let e = f(render(vec![], vec![(Ok, "Mod roles".into(), "Mod".into(), None)]));
         assert_eq!(e["title"], "🩺 Server health · all good");
         assert_eq!(e["color"], 0xbaa3ff);
         assert_eq!(e["fields"][1]["name"], "Setup");
@@ -133,8 +133,8 @@ mod tests {
 
     #[test]
     fn render_problems() {
-        let p = vec![(Bad, "A".into(), "a".into()), (Warn, "B".into(), "b".into()), (Bad, "C".into(), "c".into())];
-        let e = f(render(p, vec![(Warn, "S".into(), "s".into())]));
+        let p = vec![(Bad, "A".into(), "a".into(), None), (Warn, "B".into(), "b".into(), None), (Bad, "C".into(), "c".into(), None)];
+        let e = f(render(p, vec![(Warn, "S".into(), "s".into(), None)]));
         assert_eq!(e["title"], "🩺 Server health · 3 problems");
         assert_eq!(e["fields"][0]["name"], "Problems");
         assert_eq!(e["fields"][0]["value"], "✖ **A** a\n⚠ **B** b\n✖ **C** c");
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn render_one_problem_singular() {
-        let e = f(render(vec![(Bad, "A".into(), "a".into())], vec![]));
+        let e = f(render(vec![(Bad, "A".into(), "a".into(), None)], vec![]));
         assert_eq!(e["title"], "🩺 Server health · 1 problem");
     }
 }
