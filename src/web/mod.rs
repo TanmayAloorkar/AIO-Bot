@@ -1,0 +1,119 @@
+//! The staff web dashboard (spec 2026-12-11): an axum server inside the bot process.
+pub mod assets;
+pub mod html;
+
+use crate::Data;
+use axum::extract::Request;
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use poise::serenity_prelude as serenity;
+use std::sync::Arc;
+
+/// Dashboard settings from `.env`. No client secret or id: no dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebConfig {
+    /// Public base URL, no trailing slash.
+    pub url: String,
+    pub port: u16,
+    pub client_id: String,
+    pub client_secret: String,
+    pub secure_cookie: bool,
+}
+
+impl WebConfig {
+    pub fn from_env() -> Option<Self> {
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let set = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let client_id = set("DISCORD_CLIENT_ID")?;
+        let client_secret = set("DISCORD_CLIENT_SECRET")?;
+        let url = set("DASHBOARD_URL").unwrap_or_else(|| "http://localhost:8080".into()).trim_end_matches('/').to_string();
+        let port = set("DASHBOARD_PORT").and_then(|p| p.parse().ok()).unwrap_or(8080);
+        Some(Self { secure_cookie: url.starts_with("https://"), url, port, client_id, client_secret })
+    }
+}
+
+/// The running bot, for pages that read Discord or act through the bot's cores.
+#[derive(Clone)]
+pub struct Bot {
+    pub ctx: serenity::Context,
+    pub data: Data,
+    pub started: std::time::Instant,
+}
+
+#[derive(Clone)]
+pub struct WebState {
+    pub cfg: Arc<WebConfig>,
+    pub db: sqlx::PgPool,
+    /// `None` only in tests that exercise routes needing no Discord.
+    pub bot: Option<Bot>,
+}
+
+pub fn router(state: WebState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::CSS) }))
+        .route("/assets/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::JS) }))
+        .fallback(not_found)
+        .layer(middleware::from_fn(security_headers))
+        .with_state(state)
+}
+
+async fn not_found() -> Response {
+    (StatusCode::NOT_FOUND, Html(html::bare("Not found", "Page not found", r#"<p class="sub">There's nothing here. <a class="lav" href="/">Back to the overview</a>.</p>"#))).into_response()
+}
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut r = next.run(req).await;
+    let h = r.headers_mut();
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' https://cdn.discordapp.com data:; form-action 'self' https://discord.com; frame-ancestors 'none'"),
+    );
+    r
+}
+
+/// Binds the port and serves until the process ends. Errors are logged; the bot keeps running.
+pub async fn serve(state: WebState) {
+    let port = state.cfg.port;
+    let url = state.cfg.url.clone();
+    let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(l) => l,
+        Err(e) => return tracing::error!("dashboard: binding port {port} failed: {e}"),
+    };
+    tracing::info!("dashboard listening on {url}");
+    if let Err(e) = axum::serve(listener, router(state)).await {
+        tracing::error!("dashboard stopped: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn config_off_without_secret() {
+        assert!(WebConfig::from_vars(vars(&[("DISCORD_CLIENT_ID", "1")])).is_none());
+        assert!(WebConfig::from_vars(vars(&[("DISCORD_CLIENT_ID", "1"), ("DISCORD_CLIENT_SECRET", "")])).is_none());
+        let c = WebConfig::from_vars(vars(&[("DISCORD_CLIENT_ID", "1"), ("DISCORD_CLIENT_SECRET", "s")])).unwrap();
+        assert_eq!((c.url.as_str(), c.port, c.secure_cookie), ("http://localhost:8080", 8080, false));
+    }
+
+    #[test]
+    fn secure_cookie_from_https_url() {
+        let c = WebConfig::from_vars(vars(&[("DISCORD_CLIENT_ID", "1"), ("DISCORD_CLIENT_SECRET", "s"), ("DASHBOARD_URL", "https://dash.example/"), ("DASHBOARD_PORT", "9000")])).unwrap();
+        assert_eq!((c.url.as_str(), c.port, c.secure_cookie), ("https://dash.example", 9000, true));
+    }
+}

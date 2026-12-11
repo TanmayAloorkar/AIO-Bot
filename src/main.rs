@@ -89,6 +89,15 @@ async fn build_client(token: &str, pool: sqlx::PgPool, guild_id: u64, intents: s
                 };
                 tokio::spawn(aio_bot::scheduler::run(ctx.clone(), data.clone()));
                 tokio::spawn(aio_bot::automod::scam::run(data.clone()));
+                // The dashboard runs only when its Discord OAuth app is configured (DISCORD_CLIENT_ID + DISCORD_CLIENT_SECRET).
+                match aio_bot::web::WebConfig::from_env() {
+                    Some(cfg) => {
+                        let bot = aio_bot::web::Bot { ctx: ctx.clone(), data: data.clone(), started: std::time::Instant::now() };
+                        let state = aio_bot::web::WebState { cfg: std::sync::Arc::new(cfg), db: data.db.clone(), bot: Some(bot) };
+                        tokio::spawn(aio_bot::web::serve(state));
+                    }
+                    None => tracing::info!("dashboard off: DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET not set"),
+                }
                 Ok(data)
             })
         })
