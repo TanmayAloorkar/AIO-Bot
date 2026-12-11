@@ -5,7 +5,7 @@ use crate::moderation::actions::{discord_error, record_or_log};
 use crate::moderation::cases::{Actor, CaseKind, NewCase};
 use crate::moderation::commands::punish::punish;
 use crate::moderation::commands::{log_footer, username};
-use crate::moderation::perms::{authorize, authorize_view, is_absent, member_facts, require_manage_server, require_member};
+use crate::moderation::perms::{authorize_view, is_absent, member_facts, require_manage_server, require_member};
 use crate::panel::id::PanelId;
 use crate::protection::logic::PunishSource;
 use crate::reply::{self, Tone};

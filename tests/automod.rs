@@ -40,21 +40,21 @@ async fn rules_default_off_and_save(pool: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn words_crud(pool: PgPool) {
-    let added = add_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Wildcard, "*scam*"), w(WordKind::Whole, "bad")]).await.unwrap();
+    let added = add_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Wildcard, "*scam*"), w(WordKind::Whole, "bad")], &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(added, 2);
     assert_eq!(list_words(&pool, 1).await.unwrap().len(), 2);
-    assert_eq!(remove_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Whole, "nope")]).await.unwrap(), 1);
+    assert_eq!(remove_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Whole, "nope")], &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap(), 1);
     assert_eq!(list_words(&pool, 1).await.unwrap(), vec![w(WordKind::Wildcard, "*scam*")]);
     assert!(list_words(&pool, 2).await.unwrap().is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn sites_crud(pool: PgPool) {
-    assert!(add_site(&pool, 1, "youtube.com").await.unwrap());
-    assert!(!add_site(&pool, 1, "youtube.com").await.unwrap());
+    assert!(add_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!add_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     assert_eq!(list_sites(&pool, 1).await.unwrap(), vec!["youtube.com".to_string()]);
-    assert!(remove_site(&pool, 1, "youtube.com").await.unwrap());
-    assert!(!remove_site(&pool, 1, "youtube.com").await.unwrap());
+    assert!(remove_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!remove_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
 }
 
 #[sqlx::test(migrations = "./migrations")]

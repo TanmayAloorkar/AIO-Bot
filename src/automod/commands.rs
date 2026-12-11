@@ -268,7 +268,7 @@ pub async fn words_add_core(inv: &Invoker<'_>, lines: &str) -> Result<CreateEmbe
         }
     }
     if valid.is_empty() && invalid.is_empty() { return Err(user_err("Give at least one word. Separate several with ;".into())); }
-    let added = store::add_words(&inv.data.db, inv.guild_id.get() as i64, &valid).await?;
+    let added = store::add_words(&inv.data.db, inv.guild_id.get() as i64, &valid, &inv.by()).await?;
     inv.data.automod.invalidate(inv.guild_id.get());
     let mut out = vec![("Added", added.to_string()), ("Already there", (valid.len() - added).to_string())];
     if !invalid.is_empty() { out.push(("Invalid", format!("{} ({})", invalid.len(), invalid.join(", ")))); }
@@ -279,7 +279,7 @@ pub async fn words_remove_core(inv: &Invoker<'_>, lines: &str) -> Result<CreateE
     require_manage_server(inv).await?;
     let ws: Vec<_> = entries(lines).into_iter().filter_map(parse_word_line).collect();
     if ws.is_empty() { return Err(user_err("Give at least one word. Separate several with ;".into())); }
-    let removed = store::remove_words(&inv.data.db, inv.guild_id.get() as i64, &ws).await?;
+    let removed = store::remove_words(&inv.data.db, inv.guild_id.get() as i64, &ws, &inv.by()).await?;
     inv.data.automod.invalidate(inv.guild_id.get());
     Ok(reply::done(Tone::Config, "🚫 Banned words updated", &[("Removed", removed.to_string()), ("Not found", (ws.len() - removed).to_string())], None))
 }
@@ -305,7 +305,7 @@ pub async fn sites_core(inv: &Invoker<'_>, site: &str, add: bool) -> Result<Crea
     require_manage_server(inv).await?;
     let s = normalize_site(site).ok_or_else(|| user_err(format!("\"{site}\" is not a site. Use a name like youtube.com.")))?;
     let g = inv.guild_id.get() as i64;
-    let changed = if add { store::add_site(&inv.data.db, g, &s).await? } else { store::remove_site(&inv.data.db, g, &s).await? };
+    let changed = if add { store::add_site(&inv.data.db, g, &s, &inv.by()).await? } else { store::remove_site(&inv.data.db, g, &s, &inv.by()).await? };
     inv.data.automod.invalidate(inv.guild_id.get());
     let note = match (add, changed) { (true, true) => "Allowed", (true, false) => "Already allowed", (false, true) => "No longer allowed", (false, false) => "Was not on the list" };
     Ok(reply::done(Tone::Config, "🔗 Allowed sites updated", &[(note, s)], None))

@@ -98,3 +98,37 @@ async fn overrides_set_load_reset(pool: PgPool) {
     assert_eq!((rows[1].area.as_str(), rows[1].key.as_str(), rows[1].old.as_str(), rows[1].new.as_str(), rows[1].source.as_str()), ("Permissions", "/kick", "all mod roles", "<@&2>", "dashboard"));
     assert_eq!(rows[0].new, "all mod roles");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn other_writers_log_changes(pool: PgPool) {
+    use aio_bot::automod::rules::{WordEntry, WordKind};
+    use aio_bot::protection::store::{get_settings, save_settings, set_nuke_enabled, trust_add, trust_remove, TrustKind};
+    let b = by(5, Source::Slash);
+    let stale = get_settings(&pool, 1).await.unwrap();
+    set_nuke_enabled(&pool, 1, true, &b).await.unwrap();
+    set_nuke_enabled(&pool, 1, true, &b).await.unwrap();
+    // A save from a copy read before anti-nuke was turned on must not log nuke_enabled.
+    save_settings(&pool, &stale, &b).await.unwrap();
+    assert!(trust_add(&pool, 1, TrustKind::Role, 9, &b).await.unwrap());
+    assert!(!trust_add(&pool, 1, TrustKind::Role, 9, &b).await.unwrap());
+    assert!(trust_remove(&pool, 1, TrustKind::Role, 9, &b).await.unwrap());
+    let w = WordEntry { kind: WordKind::Whole, pattern: "bad".into() };
+    assert_eq!(aio_bot::automod::store::add_words(&pool, 1, &[w.clone(), w.clone()], &b).await.unwrap(), 1);
+    assert_eq!(aio_bot::automod::store::remove_words(&pool, 1, &[w], &b).await.unwrap(), 1);
+    assert!(aio_bot::automod::store::add_site(&pool, 1, "youtube.com", &b).await.unwrap());
+    assert!(aio_bot::automod::store::remove_site(&pool, 1, "youtube.com", &b).await.unwrap());
+    let rows = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
+    let keys: Vec<(&str, &str, &str, &str)> = rows.iter().rev().map(|r| (r.area.as_str(), r.key.as_str(), r.old.as_str(), r.new.as_str())).collect();
+    assert_eq!(
+        keys,
+        vec![
+            ("Protection", "nuke_enabled", "false", "true"),
+            ("Protection", "trusted role", "—", "<@&9>"),
+            ("Protection", "trusted role", "<@&9>", "—"),
+            ("AutoMod // words", "word", "—", "bad"),
+            ("AutoMod // words", "word", "bad", "—"),
+            ("AutoMod // links", "allowed site", "—", "youtube.com"),
+            ("AutoMod // links", "allowed site", "youtube.com", "—"),
+        ]
+    );
+}

@@ -58,31 +58,43 @@ pub async fn list_words(db: &PgPool, guild: i64) -> Result<Vec<WordEntry>, sqlx:
     Ok(rows.into_iter().filter_map(|(k, pattern)| Some(WordEntry { kind: k.parse::<WordKind>().ok()?, pattern })).collect())
 }
 
-pub async fn add_words(db: &PgPool, guild: i64, words: &[WordEntry]) -> Result<usize, sqlx::Error> {
+pub async fn add_words(db: &PgPool, guild: i64, words: &[WordEntry], by: &crate::changes::ChangeBy) -> Result<usize, sqlx::Error> {
+    let mut tx = db.begin().await?;
     let mut n = 0;
     for w in words {
-        n += sqlx::query("INSERT INTO automod_words (guild_id, kind, pattern) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+        let added = sqlx::query("INSERT INTO automod_words (guild_id, kind, pattern) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(guild)
             .bind(w.kind.as_str())
             .bind(&w.pattern)
-            .execute(db)
+            .execute(&mut *tx)
             .await?
             .rows_affected() as usize;
+        if added > 0 {
+            crate::changes::record(&mut tx, guild, by, "AutoMod // words", &[("word", "—".into(), w.pattern.clone())]).await?;
+        }
+        n += added;
     }
+    tx.commit().await?;
     Ok(n)
 }
 
-pub async fn remove_words(db: &PgPool, guild: i64, words: &[WordEntry]) -> Result<usize, sqlx::Error> {
+pub async fn remove_words(db: &PgPool, guild: i64, words: &[WordEntry], by: &crate::changes::ChangeBy) -> Result<usize, sqlx::Error> {
+    let mut tx = db.begin().await?;
     let mut n = 0;
     for w in words {
-        n += sqlx::query("DELETE FROM automod_words WHERE guild_id=$1 AND kind=$2 AND pattern=$3")
+        let removed = sqlx::query("DELETE FROM automod_words WHERE guild_id=$1 AND kind=$2 AND pattern=$3")
             .bind(guild)
             .bind(w.kind.as_str())
             .bind(&w.pattern)
-            .execute(db)
+            .execute(&mut *tx)
             .await?
             .rows_affected() as usize;
+        if removed > 0 {
+            crate::changes::record(&mut tx, guild, by, "AutoMod // words", &[("word", w.pattern.clone(), "—".into())]).await?;
+        }
+        n += removed;
     }
+    tx.commit().await?;
     Ok(n)
 }
 
@@ -90,12 +102,24 @@ pub async fn list_sites(db: &PgPool, guild: i64) -> Result<Vec<String>, sqlx::Er
     sqlx::query_scalar("SELECT site FROM automod_sites WHERE guild_id = $1 ORDER BY site").bind(guild).fetch_all(db).await
 }
 
-pub async fn add_site(db: &PgPool, guild: i64, site: &str) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("INSERT INTO automod_sites (guild_id, site) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(guild).bind(site).execute(db).await?.rows_affected() > 0)
+pub async fn add_site(db: &PgPool, guild: i64, site: &str, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let added = sqlx::query("INSERT INTO automod_sites (guild_id, site) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(guild).bind(site).execute(&mut *tx).await?.rows_affected() > 0;
+    if added {
+        crate::changes::record(&mut tx, guild, by, "AutoMod // links", &[("allowed site", "—".into(), site.to_string())]).await?;
+    }
+    tx.commit().await?;
+    Ok(added)
 }
 
-pub async fn remove_site(db: &PgPool, guild: i64, site: &str) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM automod_sites WHERE guild_id=$1 AND site=$2").bind(guild).bind(site).execute(db).await?.rows_affected() > 0)
+pub async fn remove_site(db: &PgPool, guild: i64, site: &str, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let removed = sqlx::query("DELETE FROM automod_sites WHERE guild_id=$1 AND site=$2").bind(guild).bind(site).execute(&mut *tx).await?.rows_affected() > 0;
+    if removed {
+        crate::changes::record(&mut tx, guild, by, "AutoMod // links", &[("allowed site", site.to_string(), "—".into())]).await?;
+    }
+    tx.commit().await?;
+    Ok(removed)
 }
 
 /// Replaces the whole stored list.

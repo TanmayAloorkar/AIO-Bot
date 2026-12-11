@@ -81,17 +81,24 @@ pub async fn save_settings(db: &PgPool, s: &ProtectionSettings, by: &crate::chan
     .bind(s.nuke_perms)
     .execute(&mut *tx)
     .await?;
-    crate::changes::record(&mut tx, s.guild_id, by, <ProtectionSettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, s)).await?;
+    // save_settings never writes nuke_enabled (set_nuke_enabled does), so a stale copy must not log it.
+    let written = ProtectionSettings { nuke_enabled: old.nuke_enabled, ..s.clone() };
+    crate::changes::record(&mut tx, s.guild_id, by, <ProtectionSettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, &written)).await?;
     tx.commit().await
 }
 
-pub async fn set_nuke_enabled(db: &PgPool, guild: i64, on: bool) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO protection_settings (guild_id, nuke_enabled) VALUES ($1, $2) ON CONFLICT (guild_id) DO UPDATE SET nuke_enabled = $2")
+pub async fn set_nuke_enabled(db: &PgPool, guild: i64, on: bool, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let old: bool = sqlx::query_scalar("SELECT nuke_enabled FROM protection_settings WHERE guild_id = $1 FOR UPDATE").bind(guild).fetch_optional(&mut *tx).await?.unwrap_or(false);
+    sqlx::query("INSERT INTO protection_settings (guild_id, nuke_enabled) VALUES ($1, $2) ON CONFLICT (guild_id) DO UPDATE SET nuke_enabled = $2, updated_at = now()")
         .bind(guild)
         .bind(on)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    if old != on {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[("nuke_enabled", old.to_string(), on.to_string())]).await?;
+    }
+    tx.commit().await
 }
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
@@ -244,12 +251,32 @@ pub async fn trusted(db: &PgPool, guild: i64) -> Result<Vec<(TrustKind, i64)>, s
     Ok(rows.into_iter().map(|(k, id)| (if k == "role" { TrustKind::Role } else { TrustKind::User }, id)).collect())
 }
 
-pub async fn trust_add(db: &PgPool, guild: i64, kind: TrustKind, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("INSERT INTO protection_trusted (guild_id, kind, target_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING").bind(guild).bind(kind.as_str()).bind(id).execute(db).await?.rows_affected() > 0)
+fn trust_line(kind: TrustKind, id: i64, added: bool) -> (&'static str, String, String) {
+    let (key, who) = match kind {
+        TrustKind::Role => ("trusted role", format!("<@&{id}>")),
+        TrustKind::User => ("trusted user", format!("<@{id}>")),
+    };
+    if added { (key, "—".into(), who) } else { (key, who, "—".into()) }
 }
 
-pub async fn trust_remove(db: &PgPool, guild: i64, kind: TrustKind, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM protection_trusted WHERE guild_id=$1 AND kind=$2 AND target_id=$3").bind(guild).bind(kind.as_str()).bind(id).execute(db).await?.rows_affected() > 0)
+pub async fn trust_add(db: &PgPool, guild: i64, kind: TrustKind, id: i64, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let added = sqlx::query("INSERT INTO protection_trusted (guild_id, kind, target_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING").bind(guild).bind(kind.as_str()).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    if added {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[trust_line(kind, id, true)]).await?;
+    }
+    tx.commit().await?;
+    Ok(added)
+}
+
+pub async fn trust_remove(db: &PgPool, guild: i64, kind: TrustKind, id: i64, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let removed = sqlx::query("DELETE FROM protection_trusted WHERE guild_id=$1 AND kind=$2 AND target_id=$3").bind(guild).bind(kind.as_str()).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    if removed {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[trust_line(kind, id, false)]).await?;
+    }
+    tx.commit().await?;
+    Ok(removed)
 }
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
