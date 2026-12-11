@@ -695,13 +695,22 @@ pub async fn facts_of(ctx: &serenity::Context, data: &Data, user: UserId) -> Res
     }
 }
 
+/// Live modmail tickets only: an appeal ends by Accept or Deny, never a plain close.
+fn closable(t: &Ticket) -> Result<(), &'static str> {
+    if !matches!(TicketStatus::parse(&t.status), Some(TicketStatus::Waiting | TicketStatus::Open)) {
+        return Err("That ticket is already closed.");
+    }
+    if t.kind == "appeal" {
+        return Err("Use Accept or Deny to close an appeal.");
+    }
+    Ok(())
+}
+
 /// The ticket, if `user` may close it (spec §13).
 pub async fn check_close(ctx: &serenity::Context, data: &Data, user: UserId, number: i32) -> Result<Ticket, Error> {
     let g = data.home_guild.get() as i64;
     let t = store::ticket(&data.db, g, number).await?.ok_or_else(|| ue(GONE))?;
-    if !matches!(TicketStatus::parse(&t.status), Some(TicketStatus::Waiting | TicketStatus::Open)) {
-        return Err(ue("That ticket is already closed."));
-    }
+    closable(&t).map_err(ue)?;
     let ss = store::get_settings(&data.db, g).await?;
     if !can_close(&facts_of(ctx, data, user).await?, &ss, &t) {
         return Err(ue("Only the ticket's mod and modmail staff can close it."));
@@ -1108,6 +1117,17 @@ mod tests {
         assert!(d.contains("**Transcript** preserved") && d.contains("**Opened by** not opened"), "{d}");
         let b = serde_json::to_value(rows).unwrap()[0]["components"][2].clone();
         assert_eq!((b["label"].as_str(), b["custom_id"].as_str()), (Some("Unpreserve"), Some("st:pv:42:0")));
+    }
+
+    #[test]
+    fn appeal_close_refused() {
+        let live = Ticket { status: "open".into(), closed_at: None, ..closed_ticket() };
+        assert_eq!(closable(&live), Ok(()));
+        assert_eq!(closable(&Ticket { status: "waiting".into(), ..live.clone() }), Ok(()));
+        assert_eq!(closable(&closed_ticket()), Err("That ticket is already closed."));
+        let appeal = Ticket { kind: "appeal".into(), case_number: Some(7), ..live };
+        assert_eq!(closable(&appeal), Err("Use Accept or Deny to close an appeal."));
+        assert_eq!(closable(&Ticket { status: "waiting".into(), ..appeal }), Err("Use Accept or Deny to close an appeal."));
     }
 
     #[test]

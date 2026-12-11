@@ -342,11 +342,16 @@ pub async fn accept(ctx: &serenity::Context, data: &Data, presser: UserId, numbe
             jobs::cancel(&data.db, g, JobKind::Unban, t.member_id).await?;
             Some("Unbanned")
         }
-        CaseKind::Timeout => {
-            let req = ActionRequest { guild_id: gid, target, kind: CaseKind::Untimeout, actor, reason, duration: None, ban_delete_days: 0, log_case: true };
-            actions::execute(ctx, data, req).await?;
-            Some("Timeout removed")
-        }
+        CaseKind::Timeout => match gid.member(ctx, target).await {
+            Ok(_) => {
+                let req = ActionRequest { guild_id: gid, target, kind: CaseKind::Untimeout, actor, reason, duration: None, ban_delete_days: 0, log_case: true };
+                actions::execute(ctx, data, req).await?;
+                Some("Timeout removed")
+            }
+            // Left the server: nothing to lift on Discord, the case is still removed.
+            Err(e) if is_absent(&e) => None,
+            Err(e) => return Err(e.into()),
+        },
         _ => None,
     };
     cases::soft_remove(&data.db, g, c.case_number, presser.get() as i64).await?;
