@@ -15,6 +15,10 @@ pub enum SettingKey { ModmailChannel, TicketCategory, StaffChannel, ModmailRoles
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToggleKey { Modmail, Appeals }
 
+/// Member picks on the Staff → Modmail page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberAct { Block, Unblock, History }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaffId {
     CardOpen(u32),
@@ -51,6 +55,10 @@ pub enum StaffId {
     StandbyStartModal,
     StandbyCommandsPick,
     StandbyRolePick,
+    MemberPick(MemberAct),
+    /// Button that opens the add-snippet pop-up, and the pop-up itself.
+    SnippetAdd,
+    SnippetRemovePick,
 }
 
 macro_rules! toks {
@@ -66,6 +74,7 @@ toks!(StatusKind { Available = "a", Busy = "b", Unavailable = "u" });
 toks!(StaffPage { Home = "h", Status = "s", Standby = "b", Handoff = "o", Modmail = "m", Settings = "g" });
 toks!(SettingKey { ModmailChannel = "mc", TicketCategory = "tc", StaffChannel = "sc", ModmailRoles = "mr", SubstaffRoles = "sr", StandbyRole = "sb" });
 toks!(ToggleKey { Modmail = "m", Appeals = "a" });
+toks!(MemberAct { Block = "b", Unblock = "u", History = "h" });
 
 fn flag(s: &str) -> Option<bool> {
     match s { "0" => Some(false), "1" => Some(true), _ => None }
@@ -109,6 +118,9 @@ impl StaffId {
             StandbyStartModal => "st:sb".into(),
             StandbyCommandsPick => "st:sc".into(),
             StandbyRolePick => "st:sr".into(),
+            MemberPick(a) => format!("st:mb:{}", a.tok()),
+            SnippetAdd => "st:na".into(),
+            SnippetRemovePick => "st:nr".into(),
         }
     }
 
@@ -153,6 +165,9 @@ impl StaffId {
             ["sb"] => Some(StandbyStartModal),
             ["sc"] => Some(StandbyCommandsPick),
             ["sr"] => Some(StandbyRolePick),
+            ["mb", a] => MemberAct::untok(a).map(MemberPick),
+            ["na"] => Some(SnippetAdd),
+            ["nr"] => Some(SnippetRemovePick),
             _ => None,
         }
     }
@@ -177,6 +192,8 @@ mod tests {
             HandoffAdd, HandoffModal, HandoffResolvePick,
             SettingsModal, StandbyStartModal, StandbyCommandsPick, StandbyRolePick,
             Toggle(ToggleKey::Modmail), Toggle(ToggleKey::Appeals),
+            MemberPick(MemberAct::Block), MemberPick(MemberAct::Unblock), MemberPick(MemberAct::History),
+            SnippetAdd, SnippetRemovePick,
         ];
         for b in bars {
             all.push(Bar(b, u32::MAX));

@@ -156,6 +156,16 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             let inv = Invoker::from_interaction(ctx, data, data.home_guild, &ci.user);
             deferred(ctx, ci, id, false, status::handoff_resolve(&inv, n)).await
         }
+        StaffId::Panel(_)
+        | StaffId::SettingsSelect(_)
+        | StaffId::SettingsModal
+        | StaffId::Toggle(_)
+        | StaffId::StandbyStartModal
+        | StaffId::StandbyCommandsPick
+        | StaffId::StandbyRolePick
+        | StaffId::MemberPick(_)
+        | StaffId::SnippetAdd
+        | StaffId::SnippetRemovePick => crate::panel::staff::on_component(ctx, data, ci, id).await,
         _ => say(ctx, ci, STALE).await,
     }
 }
@@ -179,7 +189,7 @@ async fn pick_snippet(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
 }
 
 async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -> Result<(), Error> {
-    let Some(id @ (StaffId::ReplyModal(..) | StaffId::AppealModal(_) | StaffId::DenyModal(_) | StaffId::StatusModal(_) | StaffId::HandoffModal)) = StaffId::decode(&mi.data.custom_id) else {
+    let Some(id @ (StaffId::ReplyModal(..) | StaffId::AppealModal(_) | StaffId::DenyModal(_) | StaffId::StatusModal(_) | StaffId::HandoffModal | StaffId::SettingsModal | StaffId::StandbyStartModal | StaffId::SnippetAdd)) = StaffId::decode(&mi.data.custom_id) else {
         mi.create_response(&ctx.http, CreateInteractionResponse::Message(msg(refused(STALE, false), vec![]).ephemeral(true))).await?;
         return Ok(());
     };
@@ -189,6 +199,7 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
         StaffId::AppealModal(c) => appeals::submit(ctx, data, mi, c).await,
         StaffId::DenyModal(n) => appeals::deny(ctx, data, mi.user.id, n, Some(first())).await,
         StaffId::StatusModal(k) => status::set(&Invoker::from_interaction(ctx, data, data.home_guild, &mi.user), k, Some(&first())).await,
+        StaffId::SettingsModal | StaffId::StandbyStartModal | StaffId::SnippetAdd => crate::panel::staff::submit(ctx, data, mi, id).await,
         StaffId::HandoffModal => status::handoff_add(&Invoker::from_interaction(ctx, data, data.home_guild, &mi.user), &first()).await,
         StaffId::ReplyModal(n, anon) => {
             async {

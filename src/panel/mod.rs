@@ -3,6 +3,7 @@ pub mod config;
 pub mod flows;
 pub mod id;
 pub mod protection;
+pub mod staff;
 pub mod view;
 
 pub use flows::handle;

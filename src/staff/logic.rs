@@ -287,9 +287,139 @@ pub fn board_outcome(edit_err_is_unknown_message: bool) -> BoardOutcome {
     if edit_err_is_unknown_message { BoardOutcome::NeedsRepost } else { BoardOutcome::Edited }
 }
 
+/// Refusal when modmail or appeals are turned on before their channels exist.
+pub const SET_CHANNELS_FIRST: &str = "Set the modmail channel and ticket category first.";
+
+/// Turning modmail or appeals on needs the modmail channel and the ticket category (spec §9).
+pub fn toggle_check(ss: &StaffSettings, on: bool) -> Result<(), &'static str> {
+    if on && (ss.modmail_channel.is_none() || ss.ticket_category.is_none()) {
+        return Err(SET_CHANNELS_FIRST);
+    }
+    Ok(())
+}
+
+/// The Discord permission each Standby command needs.
+pub fn standby_cmd_perm(cmd: StandbyCmd) -> Permissions {
+    use StandbyCmd::*;
+    match cmd {
+        Warn | Timeout | Untimeout => Permissions::MODERATE_MEMBERS,
+        Purge => Permissions::MANAGE_MESSAGES,
+        VoiceMute => Permissions::MUTE_MEMBERS,
+        VoiceDisconnect | VoiceMove => Permissions::MOVE_MEMBERS,
+        Kick => Permissions::KICK_MEMBERS,
+        Ban | Tempban | Unban => Permissions::BAN_MEMBERS,
+        Nick => Permissions::MANAGE_NICKNAMES,
+    }
+}
+
+/// Moderation permissions the Standby role holds that none of the allowed commands need.
+pub fn standby_role_excess(role: Permissions, allowed: &[String]) -> Permissions {
+    let all: Permissions = StandbyCmd::ALL.iter().map(|c| standby_cmd_perm(*c)).fold(Permissions::empty(), |a, b| a | b);
+    let needed = allowed.iter().filter_map(|t| StandbyCmd::parse(t)).map(standby_cmd_perm).fold(Permissions::empty(), |a, b| a | b);
+    (role & all) - needed
+}
+
+/// Parses a comma- or space-separated list of Standby command tokens, deduplicated, in order.
+pub fn parse_standby_commands(input: &str) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = vec![];
+    for t in input.split([',', ' ']).map(str::trim).filter(|t| !t.is_empty()) {
+        let t = t.to_lowercase();
+        if StandbyCmd::parse(&t).is_none() {
+            let known: Vec<&str> = StandbyCmd::ALL.iter().map(|c| c.token()).collect();
+            return Err(format!("Unknown command `{t}`. Use: {}.", known.join(", ")));
+        }
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+/// What the health check knows about the staff tools.
+#[derive(Debug, Clone, Copy)]
+pub struct StaffHealth {
+    pub modmail_on: bool,
+    pub no_modmail_roles: bool,
+    pub modmail_channel_missing: bool,
+    pub staff_channel_missing: bool,
+    pub category_no_manage: bool,
+    pub standby_role_above_bot: bool,
+    pub standby_excess: Permissions,
+    pub presence_ok: bool,
+}
+
+/// Health check problems for the staff tools (spec §9).
+pub fn staff_health(h: &StaffHealth) -> Vec<crate::safety::logic::HealthLine> {
+    use crate::safety::logic::Health::Warn;
+    let mut v = vec![];
+    if h.modmail_on && h.no_modmail_roles {
+        v.push((Warn, "Modmail roles".into(), "Modmail is on but no modmail role is set".into()));
+    }
+    if h.modmail_channel_missing || h.staff_channel_missing {
+        v.push((Warn, "Staff channels".into(), "Modmail/staff channel missing".into()));
+    }
+    if h.modmail_on && h.category_no_manage {
+        v.push((Warn, "Ticket category".into(), "Bot lacks Manage Channels in the ticket category".into()));
+    }
+    if h.standby_role_above_bot {
+        v.push((Warn, "Standby role".into(), "Standby role is above the bot's highest role".into()));
+    }
+    if !h.standby_excess.is_empty() {
+        v.push((Warn, "Standby role".into(), format!("Standby role has more permissions than the allowed commands need ({})", h.standby_excess.get_permission_names().join(", "))));
+    }
+    if !h.presence_ok {
+        v.push((Warn, "Presence".into(), "Presence Intent is off: auto-unavailable disabled".into()));
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standby_role_excess_map() {
+        let allowed = vec!["warn".to_string(), "purge".to_string()];
+        let role = Permissions::MODERATE_MEMBERS | Permissions::MANAGE_MESSAGES | Permissions::BAN_MEMBERS;
+        assert_eq!(standby_role_excess(role, &allowed), Permissions::BAN_MEMBERS);
+        assert_eq!(standby_role_excess(Permissions::MODERATE_MEMBERS, &allowed), Permissions::empty());
+        let voice = vec!["voice_move".to_string()];
+        assert_eq!(standby_role_excess(Permissions::MOVE_MEMBERS | Permissions::MUTE_MEMBERS, &voice), Permissions::MUTE_MEMBERS);
+        assert_eq!(standby_role_excess(Permissions::MANAGE_NICKNAMES, &["nick".to_string()]), Permissions::empty());
+    }
+
+    #[test]
+    fn toggle_needs_channels() {
+        let mut ss = StaffSettings::defaults(1);
+        assert_eq!(toggle_check(&ss, true), Err(SET_CHANNELS_FIRST));
+        assert_eq!(toggle_check(&ss, false), Ok(()));
+        ss.modmail_channel = Some(5);
+        assert_eq!(toggle_check(&ss, true), Err(SET_CHANNELS_FIRST));
+        ss.ticket_category = Some(6);
+        assert_eq!(toggle_check(&ss, true), Ok(()));
+    }
+
+    #[test]
+    fn parse_standby_commands_tokens() {
+        assert_eq!(parse_standby_commands("warn, timeout purge"), Ok(vec!["warn".into(), "timeout".into(), "purge".into()]));
+        assert_eq!(parse_standby_commands("warn,warn"), Ok(vec!["warn".into()]));
+        assert!(parse_standby_commands("warn, fly").unwrap_err().contains("fly"));
+    }
+
+    #[test]
+    fn staff_health_lines() {
+        let ok = StaffHealth { modmail_on: true, no_modmail_roles: false, modmail_channel_missing: false, staff_channel_missing: false, category_no_manage: false, standby_role_above_bot: false, standby_excess: Permissions::empty(), presence_ok: true };
+        assert!(staff_health(&ok).is_empty());
+        let bad = StaffHealth { no_modmail_roles: true, modmail_channel_missing: true, staff_channel_missing: true, category_no_manage: true, standby_role_above_bot: true, standby_excess: Permissions::BAN_MEMBERS, presence_ok: false, ..ok };
+        let texts: Vec<String> = staff_health(&bad).into_iter().map(|(_, l, t)| format!("{l} {t}")).collect();
+        let all = texts.join("|");
+        for want in ["Modmail is on but no modmail role is set", "Modmail/staff channel missing", "Bot lacks Manage Channels in the ticket category", "Standby role is above the bot's highest role", "Standby role has more permissions than the allowed commands need", "Presence Intent is off: auto-unavailable disabled"] {
+            assert!(all.contains(want), "{want} in {all}");
+        }
+        // Modmail off: modmail lines don't apply.
+        let off = StaffHealth { modmail_on: false, ..bad };
+        assert!(!staff_health(&off).iter().any(|(_, _, t)| t.contains("no modmail role")));
+    }
     use crate::moderation::cases::Actor;
     use chrono::TimeZone;
 

@@ -137,6 +137,10 @@ pub async fn standby_unblock(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<b
     Ok(sqlx::query("DELETE FROM standby_blocks WHERE guild_id = $1 AND user_id = $2").bind(gid).bind(user).execute(db).await?.rows_affected() > 0)
 }
 
+pub async fn standby_blocked_list(db: &PgPool, gid: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT user_id FROM standby_blocks WHERE guild_id=$1 ORDER BY user_id").bind(gid).fetch_all(db).await
+}
+
 pub async fn standby_blocked(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM standby_blocks WHERE guild_id = $1 AND user_id = $2)").bind(gid).bind(user).fetch_one(db).await
 }

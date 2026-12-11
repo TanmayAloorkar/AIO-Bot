@@ -262,6 +262,10 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             let inv = Invoker::from_interaction(ctx, data, ci.guild_id.expect("checked in handle"), &ci.user);
             show(super::config::category(&inv).await)
         }
+        PanelId::Category(Category::Staff) => match crate::staff::status::require_staff(ctx, data, ci.user.id).await {
+            Ok(()) => show(view::category(Category::Staff)),
+            Err(e) => show((outcome_of(id, false, Err(e)), vec![view::back_row()])),
+        },
         PanelId::Category(Category::AutoMod) => {
             let inv = Invoker::from_interaction(ctx, data, ci.guild_id.expect("checked in handle"), &ci.user);
             show(super::automod::category(&inv).await)

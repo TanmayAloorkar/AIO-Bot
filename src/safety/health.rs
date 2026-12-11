@@ -6,7 +6,8 @@ use crate::reply::Tone;
 use crate::safety::logic::{health_lines, Health, HealthInput, HealthLine};
 use crate::safety::quarantine::{bot_top, require_setup};
 use crate::{settings, safety::store, Error};
-use poise::serenity_prelude::{CreateEmbed, MfaLevel, Permissions, RoleId, VerificationLevel};
+use crate::staff::logic::{staff_health, standby_role_excess, StaffHealth};
+use poise::serenity_prelude::{ChannelId, CreateEmbed, MfaLevel, Permissions, RoleId, VerificationLevel};
 
 fn lines(v: &[HealthLine]) -> String {
     v.iter()
@@ -48,9 +49,10 @@ pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let s = store::get_settings(&inv.data.db, gid).await?;
     let nuke_on = crate::protection::store::get_settings(&inv.data.db, gid).await?.nuke_enabled;
     let bot_id = inv.ctx.cache.current_user().id;
+    let ss = crate::staff::store::get_settings(&inv.data.db, gid).await?;
 
     // Copy everything out of the cache guard before any await.
-    let mut h = {
+    let (mut h, staff) = {
         let g = inv.ctx.cache.guild(inv.guild_id).ok_or("guild not in cache")?;
         let everyone = g.roles.get(&RoleId::new(inv.guild_id.get())).map(|r| r.permissions).unwrap_or_default();
         let is_mod = |id: &RoleId| mod_ids.contains(&(id.get() as i64));
@@ -74,7 +76,22 @@ pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
         if !bot_perms.contains(Permissions::MANAGE_CHANNELS) {
             bot_missing.push("Manage Channels");
         }
-        HealthInput {
+        let exists = |c: Option<i64>| c.is_some_and(|c| g.channels.contains_key(&ChannelId::new(c as u64)));
+        let feature_on = ss.modmail_enabled || ss.appeals_enabled;
+        let category_manage = ss.ticket_category.and_then(|c| g.channels.get(&ChannelId::new(c as u64))).zip(g.members.get(&bot_id)).map(|(c, m)| g.user_permissions_in(c, m).manage_channels());
+        let standby_role = ss.standby_role.and_then(|r| g.roles.get(&RoleId::new(r as u64)));
+        let staff = StaffHealth {
+            modmail_on: ss.modmail_enabled,
+            no_modmail_roles: ss.modmail_roles.is_empty(),
+            modmail_channel_missing: feature_on && !exists(ss.modmail_channel),
+            // The board and Standby announcements need it once sub-staff exist.
+            staff_channel_missing: if ss.staff_channel.is_some() { !exists(ss.staff_channel) } else { !ss.substaff_roles.is_empty() },
+            category_no_manage: feature_on && category_manage != Some(true),
+            standby_role_above_bot: standby_role.is_some_and(|r| r.position >= top),
+            standby_excess: standby_role.map_or(Permissions::empty(), |r| standby_role_excess(r.permissions, &ss.standby_commands)),
+            presence_ok: ss.presence_ok,
+        };
+        (HealthInput {
             everyone_perms: everyone,
             roles,
             admin_roles: admin.len(),
@@ -88,10 +105,11 @@ pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
             lockdown_channels_empty: s.lockdown_channels.is_empty(),
             bot_missing,
             bot_not_top: nuke_on && g.roles.values().any(|r| r.position > top),
-        }
+        }, staff)
     };
     h.unset_logs = LogCategory::ALL.into_iter().filter(|c| !logs.iter().any(|(l, _)| l == c)).map(LogCategory::as_str).collect();
-    let (problems, setup) = health_lines(&h);
+    let (mut problems, setup) = health_lines(&h);
+    problems.extend(staff_health(&staff));
     Ok(render(problems, setup))
 }
 
