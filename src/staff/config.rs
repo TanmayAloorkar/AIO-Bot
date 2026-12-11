@@ -1,6 +1,6 @@
 //! Staff tools settings (spec §9), shared by `/config staff` and the Staff → Settings panel page. Manage Server only.
 use super::ids::{SettingKey, ToggleKey};
-use super::logic::{parse_standby_commands, toggle_check};
+use super::logic::{parse_standby_commands, standby_settings_locked, toggle_check};
 use super::{status, store};
 use crate::invoker::Invoker;
 use crate::moderation::commands::config_core::role_mentions;
@@ -61,17 +61,20 @@ pub async fn view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     Ok(view_embed(&store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?))
 }
 
+/// A board in the old staff channel would be orphaned: forget it only when the channel really changes.
+pub fn board_reset(old: Option<i64>, new: Option<i64>) -> bool {
+    old != new
+}
+
 /// Sets (or clears) one channel. Setting the staff channel posts the status board there.
 pub async fn set_channel(inv: &Invoker<'_>, key: SettingKey, id: Option<i64>) -> Result<CreateEmbed, Error> {
+    let mut reset = false;
     let (e, _) = update(inv, |s| {
         match key {
             SettingKey::ModmailChannel => s.modmail_channel = id,
             SettingKey::TicketCategory => s.ticket_category = id,
             SettingKey::StaffChannel => {
-                // A board in the old channel would be orphaned: forget it so the next refresh posts a new one.
-                if s.staff_channel != id {
-                    s.board_message = None;
-                }
+                reset = board_reset(s.staff_channel, id);
                 s.staff_channel = id
             }
             _ => return Err("That setting is not a channel.".into()),
@@ -84,7 +87,7 @@ pub async fn set_channel(inv: &Invoker<'_>, key: SettingKey, id: Option<i64>) ->
         Ok(())
     })
     .await?;
-    if key == SettingKey::StaffChannel {
+    if reset {
         store::set_board_message(&inv.data.db, inv.guild_id.get() as i64, None).await?;
         status::refresh_board(inv.ctx, inv.data, inv.guild_id).await;
     }
@@ -99,8 +102,16 @@ pub enum RoleChange {
     Clear,
 }
 
+async fn locked(inv: &Invoker<'_>) -> Result<(), Error> {
+    let n = store::active_sessions(&inv.data.db, inv.guild_id.get() as i64).await?.len();
+    standby_settings_locked(n).map_err(|e| UserError(e.into()).into())
+}
+
 /// Changes the modmail or sub-staff role list.
 pub async fn set_roles(inv: &Invoker<'_>, key: SettingKey, change: RoleChange) -> Result<CreateEmbed, Error> {
+    if key == SettingKey::SubstaffRoles {
+        locked(inv).await?;
+    }
     Ok(update(inv, |s| {
         let list = match key {
             SettingKey::ModmailRoles => &mut s.modmail_roles,
@@ -122,9 +133,7 @@ pub async fn set_roles(inv: &Invoker<'_>, key: SettingKey, change: RoleChange) -
 
 /// Sets the Standby role. Refused while a session is active, so the role a session got is the one it loses.
 pub async fn set_standby_role(inv: &Invoker<'_>, role: Option<i64>) -> Result<CreateEmbed, Error> {
-    if !store::active_sessions(&inv.data.db, inv.guild_id.get() as i64).await?.is_empty() {
-        return Err(UserError("End the active Standby sessions before changing the Standby role.".into()).into());
-    }
+    locked(inv).await?;
     Ok(update(inv, |s| {
         s.standby_role = role;
         Ok(())
@@ -185,6 +194,14 @@ pub async fn toggle(inv: &Invoker<'_>, key: ToggleKey, on: bool) -> Result<Creat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_reset_only_on_change() {
+        assert!(!board_reset(Some(5), Some(5)));
+        assert!(board_reset(Some(5), Some(6)));
+        assert!(board_reset(None, Some(6)));
+        assert!(board_reset(Some(5), None));
+    }
 
     #[test]
     fn view_lists_every_setting() {

@@ -124,7 +124,8 @@ pub fn standby_page(mine: Option<&StandbySession>, admin: Option<StandbyAdmin>) 
                 .max_values(1),
         ));
         rows.push(role_select(SettingKey::SubstaffRoles, "Sub-staff roles", &s.substaff_roles));
-        let ends: Vec<CreateButton> = a.sessions.iter().take(5).map(|s| btn(StaffId::StandbyEnd(s.id), &format!("End #{}", s.id), ButtonStyle::Danger)).collect();
+        // The presser's own session already has "End my Standby": a second button with its id would be rejected.
+        let ends: Vec<CreateButton> = a.sessions.iter().filter(|s| mine.is_none_or(|m| m.id != s.id)).take(5).map(|s| btn(StaffId::StandbyEnd(s.id), &format!("End #{}", s.id), ButtonStyle::Danger)).collect();
         if !ends.is_empty() {
             rows.push(CreateActionRow::Buttons(ends));
         }
@@ -485,7 +486,10 @@ mod tests {
         }
         let e = serde_json::to_value(&v.0).unwrap();
         assert!(e["description"].as_str().map_or(0, |d| d.chars().count()) <= 4096);
-        for id in ids(&v.1) {
+        let all = ids(&v.1);
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), all.len(), "duplicate custom_id in {all:?}");
+        for id in all {
             assert!(StaffId::decode(&id).is_some() || PanelId::decode(&id).is_some(), "{id}");
         }
     }
@@ -495,7 +499,7 @@ mod tests {
         let now = Utc::now();
         let s = StaffSettings::defaults(1);
         let session = StandbySession { id: 3, guild_id: 1, user_id: 5, reason: "r".into(), started_at: now, ends_at: now, ended_at: None, ended_how: None, announce_channel: None, announce_message: None, role_id: None };
-        let sessions = vec![session.clone(); 7];
+        let sessions: Vec<StandbySession> = (0..7).map(|i| StandbySession { id: i, ..session.clone() }).collect();
         let note = HandoffNote { id: 1, text: "x".repeat(500), author_id: 2, created_at: now };
         let ticket = Ticket {
             guild_id: 1, number: 4, member_id: 9, kind: "appeal".into(), case_number: Some(2), status: "waiting".into(), opened_by: None, closed_by: None, channel_id: None,

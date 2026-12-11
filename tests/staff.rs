@@ -19,7 +19,6 @@ async fn settings_defaults_and_save(pool: PgPool) {
     c.modmail_channel = Some(5);
     c.modmail_roles = vec![7, 8];
     c.standby_commands = vec!["warn".into()];
-    c.presence_ok = false;
     save_settings(&pool, &c).await.unwrap();
     assert_eq!(get_settings(&pool, 1).await.unwrap(), c);
     assert!(!get_settings(&pool, 2).await.unwrap().modmail_enabled);
@@ -412,4 +411,16 @@ async fn resolved_notes_purged_after_30d(pool: PgPool) {
     purge_due(&pool, now).await.unwrap();
     let left: Vec<i32> = sqlx::query_scalar("SELECT id FROM handoff_notes WHERE guild_id = 1 ORDER BY id").fetch_all(&pool).await.unwrap();
     assert_eq!(left, [2, 3]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn save_settings_keeps_board_and_presence(pool: PgPool) {
+    let stale = get_settings(&pool, 1).await.unwrap();
+    set_board_message(&pool, 1, Some(42)).await.unwrap();
+    set_presence_ok(&pool, 1, false).await.unwrap();
+    let mut c = stale.clone();
+    c.modmail_channel = Some(5);
+    save_settings(&pool, &c).await.unwrap();
+    let now = get_settings(&pool, 1).await.unwrap();
+    assert_eq!((now.modmail_channel, now.board_message, now.presence_ok), (Some(5), Some(42), false));
 }

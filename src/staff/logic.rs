@@ -298,6 +298,14 @@ pub fn toggle_check(ss: &StaffSettings, on: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Refusal when the Standby role or sub-staff roles change while sessions run.
+pub const STANDBY_LOCKED: &str = "End the active Standby sessions before changing the Standby role or sub-staff roles.";
+
+/// A session's limits come from who counts as sub-staff and which role it holds: both stay fixed while one runs.
+pub fn standby_settings_locked(active_sessions: usize) -> Result<(), &'static str> {
+    if active_sessions > 0 { Err(STANDBY_LOCKED) } else { Ok(()) }
+}
+
 /// The Discord permission each Standby command needs.
 pub fn standby_cmd_perm(cmd: StandbyCmd) -> Permissions {
     use StandbyCmd::*;
@@ -386,6 +394,12 @@ mod tests {
         let voice = vec!["voice_move".to_string()];
         assert_eq!(standby_role_excess(Permissions::MOVE_MEMBERS | Permissions::MUTE_MEMBERS, &voice), Permissions::MUTE_MEMBERS);
         assert_eq!(standby_role_excess(Permissions::MANAGE_NICKNAMES, &["nick".to_string()]), Permissions::empty());
+    }
+
+    #[test]
+    fn standby_settings_lock_while_active() {
+        assert_eq!(standby_settings_locked(0), Ok(()));
+        assert_eq!(standby_settings_locked(2), Err(STANDBY_LOCKED));
     }
 
     #[test]

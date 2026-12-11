@@ -151,13 +151,14 @@ pub async fn get_settings(db: &PgPool, gid: i64) -> sqlx::Result<StaffSettings> 
     sqlx::query_as("SELECT * FROM staff_settings WHERE guild_id = $1").bind(gid).fetch_one(db).await
 }
 
+/// Saves the owner-set fields. `board_message` and `presence_ok` have their own setters, so a stale copy never overwrites them.
 pub async fn save_settings(db: &PgPool, s: &StaffSettings) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO staff_settings (guild_id, modmail_enabled, appeals_enabled, modmail_channel, ticket_category, staff_channel, modmail_roles, substaff_roles, \
-         standby_role, standby_commands, standby_max_mins, appeal_cooldown_days, board_message, presence_ok) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) \
+         standby_role, standby_commands, standby_max_mins, appeal_cooldown_days) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) \
          ON CONFLICT (guild_id) DO UPDATE SET modmail_enabled=$2, appeals_enabled=$3, modmail_channel=$4, ticket_category=$5, staff_channel=$6, modmail_roles=$7, \
-         substaff_roles=$8, standby_role=$9, standby_commands=$10, standby_max_mins=$11, appeal_cooldown_days=$12, board_message=$13, presence_ok=$14",
+         substaff_roles=$8, standby_role=$9, standby_commands=$10, standby_max_mins=$11, appeal_cooldown_days=$12",
     )
     .bind(s.guild_id)
     .bind(s.modmail_enabled)
@@ -171,8 +172,6 @@ pub async fn save_settings(db: &PgPool, s: &StaffSettings) -> sqlx::Result<()> {
     .bind(&s.standby_commands)
     .bind(s.standby_max_mins)
     .bind(s.appeal_cooldown_days)
-    .bind(s.board_message)
-    .bind(s.presence_ok)
     .execute(db)
     .await?;
     Ok(())
