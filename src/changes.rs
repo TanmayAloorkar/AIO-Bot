@@ -152,3 +152,12 @@ pub async fn updated_at(db: &PgPool, table: SettingsTable, guild: i64) -> sqlx::
     let at: Option<DateTime<Utc>> = sqlx::query_scalar(&format!("SELECT max(updated_at) FROM {t} WHERE guild_id = $1")).bind(guild).fetch_one(db).await?;
     Ok(at.unwrap_or(DateTime::UNIX_EPOCH))
 }
+
+/// Areas and people that appear in the guild's log, for the filter menus.
+pub async fn distinct_areas(db: &PgPool, guild: i64) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT DISTINCT area FROM settings_changes WHERE guild_id = $1 ORDER BY area").bind(guild).fetch_all(db).await
+}
+
+pub async fn distinct_users(db: &PgPool, guild: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT DISTINCT user_id FROM settings_changes WHERE guild_id = $1").bind(guild).fetch_all(db).await
+}

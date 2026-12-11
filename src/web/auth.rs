@@ -1,5 +1,5 @@
 //! Sign-in with Discord, the session cookie, the per-request access check and CSRF.
-use super::html::{bare, esc};
+use super::html::{bare, esc, url_enc};
 use super::store::{self, Session};
 use super::{Bot, WebState};
 use crate::moderation::perms::{is_absent, member_facts, MemberFacts};
@@ -55,7 +55,7 @@ fn unavailable() -> Response {
     page_response(StatusCode::SERVICE_UNAVAILABLE, "Bot is starting", "The bot isn't connected to Discord yet. Try again in a minute.", "")
 }
 
-fn server_error(e: impl std::fmt::Display) -> Response {
+pub fn server_error(e: impl std::fmt::Display) -> Response {
     tracing::error!("dashboard: {e}");
     page_response(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong", "That didn't work. Try again; if it keeps failing, check the bot's logs.", "")
 }
@@ -137,10 +137,6 @@ pub async fn login(State(state): State<WebState>, headers: HeaderMap) -> Respons
     Html(bare("Sign in", "Sign in with Discord", body)).into_response()
 }
 
-/// Percent-encodes everything except unreserved characters.
-fn pct(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
 
 fn redirect_uri(state: &WebState) -> String {
     format!("{}/auth/callback", state.cfg.url)
@@ -153,9 +149,9 @@ pub async fn start(State(state): State<WebState>) -> Response {
     };
     let url = format!(
         "https://discord.com/oauth2/authorize?response_type=code&client_id={}&scope=identify&state={}&redirect_uri={}&prompt=none",
-        pct(&state.cfg.client_id),
-        pct(&s),
-        pct(&redirect_uri(&state))
+        url_enc(&state.cfg.client_id),
+        url_enc(&s),
+        url_enc(&redirect_uri(&state))
     );
     Redirect::to(&url).into_response()
 }

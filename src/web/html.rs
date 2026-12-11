@@ -16,6 +16,11 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// Percent-encodes everything except unreserved characters (query values, redirect URIs).
+pub fn url_enc(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavItem {
     Overview,

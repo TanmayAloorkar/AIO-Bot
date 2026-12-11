@@ -104,3 +104,41 @@ async fn signed_out_pages_redirect_to_login(pool: PgPool) {
     let login = client.get(format!("{base}/login")).send().await.unwrap();
     assert_eq!(login.status(), 200);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn permissions_save_conflict_refused(pool: PgPool) {
+    use aio_bot::changes::{updated_at, SettingsTable};
+    use aio_bot::moderation::access::{set, CommandKey};
+    use aio_bot::web::pages::check_versions;
+    let tables = [SettingsTable::Guild, SettingsTable::CommandOverrides];
+    aio_bot::settings::get_or_create(&pool, 1).await.unwrap();
+    let mut loaded = vec![];
+    for t in tables {
+        loaded.push((t, updated_at(&pool, t, 1).await.unwrap().timestamp_micros()));
+    }
+    assert_eq!(check_versions(&pool, 1, &loaded, &["Moderation", "Permissions"]).await.unwrap(), None);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let by = aio_bot::changes::ChangeBy { user: 5, source: aio_bot::changes::Source::Dashboard };
+    set(&pool, 1, CommandKey::Kick, Some(vec![]), &by).await.unwrap();
+    let c = check_versions(&pool, 1, &loaded, &["Moderation", "Permissions"]).await.unwrap().expect("conflict");
+    assert_eq!(c.user, Some(5));
+    let log = aio_bot::changes::list(&pool, 1, &Default::default(), None, 10).await.unwrap();
+    assert_eq!(log[0].source, "dashboard");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn changes_page_paginates(pool: PgPool) {
+    use aio_bot::changes::*;
+    let by = ChangeBy { user: 5, source: Source::Panel };
+    let mut c = pool.acquire().await.unwrap();
+    for i in 0..60 {
+        record(&mut c, 1, &by, "Test", &[("k", i.to_string(), (i + 1).to_string())]).await.unwrap();
+    }
+    let (rows, next) = aio_bot::web::pages::changes::page_data(&pool, 1, &ChangeFilter::default(), None).await.unwrap();
+    assert_eq!(rows.len(), 50);
+    assert_eq!(next, Some(rows[49].id));
+    let html = aio_bot::web::pages::changes::render(&rows, next, &ChangeFilter::default(), &[], &[], &Default::default(), Utc::now());
+    assert!(html.contains(&format!("before={}", rows[49].id)), "load more link");
+    let (rest, more) = aio_bot::web::pages::changes::page_data(&pool, 1, &ChangeFilter::default(), next).await.unwrap();
+    assert_eq!((rest.len(), more), (10, None));
+}

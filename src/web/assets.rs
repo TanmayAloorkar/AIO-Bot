@@ -161,6 +161,16 @@ select.in{appearance:none}
 .filters{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-bottom:16px}
 .filters .in{width:auto;min-width:160px}
 .hidden{display:none}
+.cb.on::after{content:"✓"}
+.cb:focus-within{outline:2px solid var(--lav);outline-offset:2px}
+input[type=checkbox]{accent-color:var(--lav)}
+.chip input{margin:0}
+.side .me .btn{height:auto;padding:4px 8px;white-space:nowrap}
+.chip:has(input:checked){border-color:var(--lav);color:#fff}
+label.sw{cursor:pointer}
+label.sw input{width:20px;height:20px}
+span.f{display:block;font-size:12px;color:var(--muted);margin:0 0 6px}
+.matrix tbody th small .removed{display:inline}
 "##;
 
 pub const JS: &str = r##"// Starfield (decorative).

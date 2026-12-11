@@ -5,6 +5,7 @@ pub mod assets;
 pub mod auth;
 pub mod store;
 pub mod html;
+pub mod pages;
 
 use crate::Data;
 use axum::extract::Request;
@@ -48,6 +49,8 @@ pub struct Bot {
     pub ctx: serenity::Context,
     pub data: Data,
     pub started: std::time::Instant,
+    /// For gateway latency.
+    pub shards: Option<Arc<serenity::ShardManager>>,
 }
 
 #[derive(Clone)]
@@ -66,21 +69,16 @@ pub fn router(state: WebState) -> Router {
         .route("/auth/callback", get(auth::callback))
         .route("/logout", post(auth::logout))
         .route("/logout/everywhere", post(auth::logout_everywhere))
-        .route("/", get(home))
+        .route("/", get(pages::overview::get))
+        .route("/changes", get(pages::changes::get))
+        .route("/permissions", get(pages::permissions::get).post(pages::permissions::post))
+        .route("/access", get(pages::access::get).post(pages::access::post))
+        .route("/access/signout-all", post(pages::access::sign_out_everyone))
         .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::CSS) }))
         .route("/assets/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::JS) }))
         .fallback(not_found)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
-}
-
-/// Placeholder until the Overview page exists.
-async fn home(staff: auth::Staff) -> Response {
-    Html(html::page(
-        &html::Shell { title: "Overview", active: html::NavItem::Overview, user_name: staff.member.display_name(), role_label: staff.role_label(), guild_name: "", csrf: &staff.session.csrf },
-        "",
-    ))
-    .into_response()
 }
 
 async fn not_found() -> Response {

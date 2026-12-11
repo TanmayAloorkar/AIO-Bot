@@ -42,6 +42,12 @@ pub fn render(problems: Vec<HealthLine>, setup: Vec<HealthLine>) -> CreateEmbed 
 
 pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
+    let (problems, setup) = collect(inv).await?;
+    Ok(render(problems, setup))
+}
+
+/// The health check's problems and setup lines, with no permission check (callers check).
+pub async fn collect(inv: &Invoker<'_>) -> Result<(Vec<HealthLine>, Vec<HealthLine>), Error> {
     let gid = inv.guild_id.get() as i64;
     let top = bot_top(inv.ctx, inv.guild_id).await?;
     let mod_ids = settings::get_or_create(&inv.data.db, gid).await?.mod_roles;
@@ -110,7 +116,7 @@ pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     h.unset_logs = LogCategory::ALL.into_iter().filter(|c| !logs.iter().any(|(l, _)| l == c)).map(LogCategory::as_str).collect();
     let (mut problems, setup) = health_lines(&h);
     problems.extend(staff_health(&staff));
-    Ok(render(problems, setup))
+    Ok((problems, setup))
 }
 
 #[cfg(test)]
