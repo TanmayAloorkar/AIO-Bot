@@ -13,7 +13,7 @@ use crate::{Data, Error, UserError};
 use chrono::{DateTime, Duration, Utc};
 use poise::serenity_prelude::{
     self as serenity, ButtonStyle, ChannelId, ComponentInteraction, CreateActionRow, CreateButton, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
-    CreateMessage, EditInteractionResponse, EditMessage, GuildId, Member, MessageId, RoleId, UserId,
+    CreateMessage, EditInteractionResponse, EditMessage, GuildId, MessageId, RoleId, UserId,
 };
 
 const DEFAULT_MINS: i64 = 60;
@@ -35,24 +35,24 @@ pub fn should_warn(session_ended: bool, ends: DateTime<Utc>, now: DateTime<Utc>)
 }
 
 /// Why a start is refused, first reason wins.
-pub fn start_check(substaff: bool, blocked: bool, active: bool, role_set: bool, mins: i64, max_mins: i32) -> Result<(), &'static str> {
+pub fn start_check(substaff: bool, blocked: bool, active: bool, role_set: bool, mins: i64, max_mins: i32) -> Result<(), String> {
     if !substaff {
-        return Err("Only members with a sub-staff role can go on Standby.");
+        return Err("Only members with a sub-staff role can go on Standby.".into());
     }
     if blocked {
-        return Err("This member is blocked from Standby.");
+        return Err("This member is blocked from Standby.".into());
     }
     if active {
-        return Err("Standby is already on.");
+        return Err("Standby is already on.".into());
     }
     if !role_set {
-        return Err("No Standby role is set. Ask an admin to set one.");
+        return Err("No Standby role is set. Ask an admin to set one.".into());
     }
     if mins < 1 {
-        return Err("Standby lasts at least 1 minute.");
+        return Err("Standby lasts at least 1 minute.".into());
     }
     if mins > max_mins as i64 {
-        return Err("That is longer than the Standby maximum.");
+        return Err(format!("The Standby maximum is {max_mins} minutes."));
     }
     Ok(())
 }
@@ -109,7 +109,7 @@ pub fn warn_message(s: &StandbySession, can_extend: bool) -> CreateMessage {
     CreateMessage::new().embed(e).components(vec![row])
 }
 
-fn log_embed(title: &str, s: &StandbySession, how: Option<&str>) -> CreateEmbed {
+fn log_embed(title: &str, s: &StandbySession, how: Option<&str>, by: Option<i64>) -> CreateEmbed {
     let mut lines = vec![
         ("Member", format!("<@{}>", s.user_id)),
         ("Started", format!("<t:{}:f>", s.started_at.timestamp())),
@@ -119,6 +119,9 @@ fn log_embed(title: &str, s: &StandbySession, how: Option<&str>) -> CreateEmbed 
     ];
     if let Some(h) = how {
         lines.push(("Ended", how_label(h).to_string()));
+    }
+    if let Some(b) = by {
+        lines.push(("By", format!("<@{b}>")));
     }
     reply::done(Tone::Panel, title, &lines, None)
 }
@@ -205,7 +208,7 @@ pub async fn start(inv: &Invoker<'_>, member: UserId, mins: Option<i64>, reason:
     let active = store::active_standby(&data.db, gid, uid).await?.is_some();
     start_check(substaff, blocked, active, ss.standby_role.is_some(), mins, ss.standby_max_mins).map_err(ue)?;
     let (role, ends) = (ss.standby_role.unwrap_or_default(), Utc::now() + Duration::minutes(mins));
-    let s = match store::start_standby(&data.db, gid, uid, &reason, ends).await? {
+    let s = match store::start_standby(&data.db, gid, uid, &reason, ends, role).await? {
         Ok(s) => s,
         Err(AlreadyActive) => return Err(ue("Standby is already on.")),
     };
@@ -217,7 +220,7 @@ pub async fn start(inv: &Invoker<'_>, member: UserId, mins: Option<i64>, reason:
         return Err(ue("Couldn't give the Standby role. Check that it's below the bot's highest role."));
     }
     announce(ctx, data, &s, &ss.standby_commands, ss.staff_channel).await;
-    send_log(&ctx.http, &data.db, inv.guild_id, LogCategory::ModActions, log_embed("Standby started", &s, None)).await;
+    send_log(&ctx.http, &data.db, inv.guild_id, LogCategory::ModActions, log_embed("Standby started", &s, None, (member != inv.user.id).then_some(inv.user.id.get() as i64))).await;
     status::refresh_board(ctx, data, inv.guild_id).await;
     Ok(reply::done(Tone::Panel, "You're on Standby", &[("Until", until(s.ends_at)), ("Reason", s.reason.clone())], Some("End it any time with /standby off.")))
 }
@@ -225,7 +228,7 @@ pub async fn start(inv: &Invoker<'_>, member: UserId, mins: Option<i64>, reason:
 /// Ends the invoker's own running session.
 pub async fn off(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let s = store::active_standby(&inv.data.db, inv.guild_id.get() as i64, inv.user.id.get() as i64).await?.ok_or_else(|| ue("You're not on Standby."))?;
-    end(inv.ctx, inv.data, s.id, "self").await?.ok_or_else(|| ue("That session already ended."))?;
+    end(inv.ctx, inv.data, s.id, "self", None).await?.ok_or_else(|| ue("That session already ended."))?;
     Ok(reply::done(Tone::Panel, "Standby ended", &[], None))
 }
 
@@ -244,9 +247,9 @@ fn nothing_to_remove(e: &serenity::Error) -> bool {
 
 /// Removes the role first so a failure retries (via the end job) instead of leaving permissions behind.
 /// `None` when the session was already over.
-pub async fn end(ctx: &serenity::Context, data: &Data, id: i64, how: &str) -> Result<Option<StandbySession>, Error> {
+pub async fn end(ctx: &serenity::Context, data: &Data, id: i64, how: &str, by: Option<i64>) -> Result<Option<StandbySession>, Error> {
     let Some(s) = store::session(&data.db, id).await?.filter(|s| s.ended_at.is_none()) else { return Ok(None) };
-    if let Some(role) = store::get_settings(&data.db, s.guild_id).await?.standby_role {
+    if let Some(role) = s.role_id {
         match ctx.http.remove_member_role(gid_of(&s), uid_of(&s), RoleId::new(role as u64), Some("Standby ended")).await {
             Ok(()) => {}
             Err(e) if nothing_to_remove(&e) => {}
@@ -256,15 +259,29 @@ pub async fn end(ctx: &serenity::Context, data: &Data, id: i64, how: &str) -> Re
     let Some(s) = store::end_standby(&data.db, id, how, Utc::now()).await? else { return Ok(None) };
     cancel_jobs(data, &s).await?;
     edit_announcement(ctx, data, &s, Some(how)).await;
-    send_log(&ctx.http, &data.db, gid_of(&s), LogCategory::ModActions, log_embed("Standby ended", &s, Some(how))).await;
+    send_log(&ctx.http, &data.db, gid_of(&s), LogCategory::ModActions, log_embed("Standby ended", &s, Some(how), by)).await;
     status::refresh_board(ctx, data, gid_of(&s)).await;
     Ok(Some(s))
+}
+
+/// Ends every session past its end that the job path missed (spec §6: ended at once).
+pub async fn sweep(ctx: &serenity::Context, data: &Data) {
+    match store::overdue_sessions(&data.db, Utc::now()).await {
+        Ok(list) => {
+            for s in list {
+                if let Err(e) = end(ctx, data, s.id, "expired", None).await {
+                    tracing::warn!("standby sweep: ending session {} failed: {e}", s.id);
+                }
+            }
+        }
+        Err(e) => tracing::warn!("standby sweep: loading sessions failed: {e}"),
+    }
 }
 
 /// Runs a Standby job; true when it is finished (a failed attempt stays due and retries).
 pub async fn on_job(ctx: &serenity::Context, data: &Data, job: &Job) -> bool {
     match job.kind {
-        JobKind::StandbyEnd => match end(ctx, data, job.target_id, "expired").await {
+        JobKind::StandbyEnd => match end(ctx, data, job.target_id, "expired", None).await {
             Ok(_) => true,
             Err(e) => {
                 tracing::warn!("standby end job {} failed, will retry: {e}", job.id);
@@ -278,7 +295,8 @@ pub async fn on_job(ctx: &serenity::Context, data: &Data, job: &Job) -> bool {
                 false
             }
         },
-        JobKind::Unban => true,
+        // Never dispatched here; not ours to finish.
+        JobKind::Unban => false,
     }
 }
 
@@ -297,16 +315,16 @@ async fn warn_member(ctx: &serenity::Context, data: &Data, id: i64) -> Result<()
 }
 
 /// Losing every sub-staff role ends the member's session.
-pub async fn on_member_update(ctx: &serenity::Context, data: &Data, m: &Member) {
-    if m.guild_id != data.home_guild {
+pub async fn on_member_update(ctx: &serenity::Context, data: &Data, guild: GuildId, user: UserId, roles: &[RoleId]) {
+    if guild != data.home_guild {
         return;
     }
-    let (gid, uid) = (m.guild_id.get() as i64, m.user.id.get() as i64);
+    let (gid, uid) = (guild.get() as i64, user.get() as i64);
     let res: Result<(), Error> = async {
         let Some(s) = store::active_standby(&data.db, gid, uid).await? else { return Ok(()) };
         let ss = store::get_settings(&data.db, gid).await?;
-        if !m.roles.iter().any(|r| ss.substaff_roles.contains(&(r.get() as i64))) {
-            end(ctx, data, s.id, "role_lost").await?;
+        if !roles.iter().any(|r| ss.substaff_roles.contains(&(r.get() as i64))) {
+            end(ctx, data, s.id, "role_lost", None).await?;
         }
         Ok(())
     }
@@ -328,13 +346,13 @@ fn inv_for<'a>(ctx: &'a serenity::Context, data: &'a Data, ci: &ComponentInterac
 
 async fn end_button(ctx: &serenity::Context, data: &Data, ci: &ComponentInteraction, id: i64) -> Result<CreateEmbed, Error> {
     let s = session_of(data, id).await?;
-    let how = if ci.user.id.get() as i64 == s.user_id {
-        "self"
+    let (how, by) = if ci.user.id.get() as i64 == s.user_id {
+        ("self", None)
     } else {
         admin_only(&inv_for(ctx, data, ci, &s)).await?;
-        "admin"
+        ("admin", Some(ci.user.id.get() as i64))
     };
-    end(ctx, data, id, how).await?.ok_or_else(|| ue("That session already ended."))?;
+    end(ctx, data, id, how, by).await?.ok_or_else(|| ue("That session already ended."))?;
     Ok(reply::done(Tone::Panel, "Standby ended", &[("Member", format!("<@{}>", s.user_id))], None))
 }
 
@@ -342,7 +360,7 @@ async fn block_button(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     let s = session_of(data, id).await?;
     admin_only(&inv_for(ctx, data, ci, &s)).await?;
     store::standby_block(&data.db, s.guild_id, s.user_id).await?;
-    end(ctx, data, id, "blocked").await?;
+    end(ctx, data, id, "blocked", Some(ci.user.id.get() as i64)).await?;
     Ok(reply::done(Tone::Panel, "Blocked from Standby", &[("Member", format!("<@{}>", s.user_id)), ("Undo", "/standby unblock".into())], None))
 }
 
@@ -357,10 +375,8 @@ async fn extend_button(ctx: &serenity::Context, data: &Data, ci: &ComponentInter
     let ss = store::get_settings(&data.db, s.guild_id).await?;
     let new_end = extend_to(s.started_at, s.ends_at, ss.standby_max_mins).ok_or_else(|| ue("Standby can't go past its maximum length."))?;
     let s = store::extend_standby(&data.db, id, new_end).await?.ok_or_else(|| ue("That Standby is already over."))?;
-    cancel_jobs(data, &s).await?;
-    schedule_jobs(data, &s).await?;
     edit_announcement(ctx, data, &s, None).await;
-    send_log(&ctx.http, &data.db, gid_of(&s), LogCategory::ModActions, log_embed("Standby extended", &s, None)).await;
+    send_log(&ctx.http, &data.db, gid_of(&s), LogCategory::ModActions, log_embed("Standby extended", &s, None, None)).await;
     status::refresh_board(ctx, data, gid_of(&s)).await;
     Ok(reply::done(Tone::Panel, "Standby extended", &[("Until", until(s.ends_at))], None))
 }
@@ -402,6 +418,7 @@ mod tests {
             ended_how: None,
             announce_channel: None,
             announce_message: None,
+            role_id: Some(9),
         }
     }
 
@@ -422,7 +439,7 @@ mod tests {
         assert!(start_check(true, true, false, true, 60, 180).unwrap_err().contains("blocked"));
         assert!(start_check(true, false, true, true, 60, 180).unwrap_err().contains("already"));
         assert!(start_check(true, false, false, false, 60, 180).unwrap_err().contains("Standby role"));
-        assert!(start_check(true, false, false, true, 181, 180).unwrap_err().contains("maximum"));
+        assert!(start_check(true, false, false, true, 181, 180).unwrap_err().contains("180 minutes"));
         assert!(start_check(true, false, false, true, 0, 180).is_err());
         // Not sub-staff beats every other reason; blocked beats active.
         assert!(start_check(false, true, true, false, 999, 180).unwrap_err().contains("sub-staff"));

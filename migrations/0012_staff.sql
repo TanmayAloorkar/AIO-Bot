@@ -115,7 +115,8 @@ CREATE TABLE standby_sessions (
     ended_at TIMESTAMPTZ,
     ended_how TEXT,
     announce_channel BIGINT,
-    announce_message BIGINT
+    announce_message BIGINT,
+    role_id BIGINT
 );
 CREATE UNIQUE INDEX standby_one_active ON standby_sessions (guild_id, user_id) WHERE ended_at IS NULL;
 

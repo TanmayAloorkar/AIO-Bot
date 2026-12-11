@@ -280,21 +280,21 @@ async fn deny_then_cooldown(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn standby_one_active_per_user(pool: PgPool) {
     let ends = Utc::now() + Duration::hours(1);
-    let s = start_standby(&pool, 1, 5, "r", ends).await.unwrap().unwrap();
-    assert!(start_standby(&pool, 1, 5, "again", ends).await.unwrap().is_err());
+    let s = start_standby(&pool, 1, 5, "r", ends, 9).await.unwrap().unwrap();
+    assert!(start_standby(&pool, 1, 5, "again", ends, 9).await.unwrap().is_err());
     // Other member and other guild are independent.
-    assert!(start_standby(&pool, 1, 6, "r", ends).await.unwrap().is_ok());
-    assert!(start_standby(&pool, 2, 5, "r", ends).await.unwrap().is_ok());
+    assert!(start_standby(&pool, 1, 6, "r", ends, 9).await.unwrap().is_ok());
+    assert!(start_standby(&pool, 2, 5, "r", ends, 9).await.unwrap().is_ok());
     assert_eq!(active_sessions(&pool, 1).await.unwrap().len(), 2);
     // Ended: a new one may start.
     end_standby(&pool, s.id, "self", Utc::now()).await.unwrap().unwrap();
-    assert!(start_standby(&pool, 1, 5, "next", ends).await.unwrap().is_ok());
+    assert!(start_standby(&pool, 1, 5, "next", ends, 9).await.unwrap().is_ok());
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn standby_end_is_once_and_extend_needs_open(pool: PgPool) {
     let ends = Utc::now() + Duration::hours(1);
-    let s = start_standby(&pool, 1, 5, "r", ends).await.unwrap().unwrap();
+    let s = start_standby(&pool, 1, 5, "r", ends, 9).await.unwrap().unwrap();
     let longer = ends + Duration::minutes(30);
     assert_eq!(extend_standby(&pool, s.id, longer).await.unwrap().unwrap().ends_at.timestamp(), longer.timestamp());
     let e = end_standby(&pool, s.id, "admin", Utc::now()).await.unwrap().unwrap();
@@ -314,8 +314,29 @@ async fn standby_blocks_and_announce(pool: PgPool) {
     assert!(!standby_blocked(&pool, 2, 5).await.unwrap());
     assert!(standby_unblock(&pool, 1, 5).await.unwrap());
     assert!(!standby_unblock(&pool, 1, 5).await.unwrap());
-    let s = start_standby(&pool, 1, 5, "r", Utc::now() + Duration::hours(1)).await.unwrap().unwrap();
+    let s = start_standby(&pool, 1, 5, "r", Utc::now() + Duration::hours(1), 9).await.unwrap().unwrap();
     set_announce(&pool, s.id, 7, 8).await.unwrap();
     let s = session(&pool, s.id).await.unwrap().unwrap();
     assert_eq!((s.announce_channel, s.announce_message), (Some(7), Some(8)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn standby_sweep_finds_overdue_and_extend_swaps_jobs(pool: PgPool) {
+    let now = Utc::now();
+    let past = start_standby(&pool, 1, 5, "r", now - Duration::minutes(1), 77).await.unwrap().unwrap();
+    let ended = start_standby(&pool, 1, 6, "r", now - Duration::minutes(1), 77).await.unwrap().unwrap();
+    start_standby(&pool, 1, 7, "r", now + Duration::hours(1), 77).await.unwrap().unwrap();
+    end_standby(&pool, ended.id, "self", now).await.unwrap();
+    let o = overdue_sessions(&pool, now).await.unwrap();
+    assert_eq!(o.iter().map(|s| s.id).collect::<Vec<_>>(), [past.id]);
+    assert_eq!(o[0].role_id, Some(77));
+    // Extend replaces the jobs atomically: exactly one pending end job at the new time.
+    use aio_bot::moderation::jobs::{due, schedule, JobKind};
+    schedule(&pool, 1, JobKind::StandbyEnd, past.id, now - Duration::minutes(1)).await.unwrap();
+    let new_end = now + Duration::hours(2);
+    extend_standby(&pool, past.id, new_end).await.unwrap().unwrap();
+    assert!(due(&pool, now).await.unwrap().is_empty());
+    let jobs = due(&pool, new_end + Duration::seconds(1)).await.unwrap();
+    assert_eq!(jobs.iter().filter(|j| j.kind == JobKind::StandbyEnd && j.target_id == past.id).count(), 1);
+    assert_eq!(jobs.iter().filter(|j| j.kind == JobKind::StandbyWarn && j.target_id == past.id).count(), 1);
 }

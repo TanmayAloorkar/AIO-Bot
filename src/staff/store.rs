@@ -53,6 +53,8 @@ pub struct StandbySession {
     pub ended_how: Option<String>,
     pub announce_channel: Option<i64>,
     pub announce_message: Option<i64>,
+    /// The Standby role granted at start; removed at end even if settings changed since.
+    pub role_id: Option<i64>,
 }
 
 /// The user's running session: not ended and not past `ends_at`.
@@ -72,22 +74,39 @@ pub async fn is_on_standby(db: &PgPool, gid: i64, user: i64) -> sqlx::Result<boo
 pub struct AlreadyActive;
 
 /// One open session per member: the partial unique index decides races.
-pub async fn start_standby(db: &PgPool, gid: i64, user: i64, reason: &str, ends: DateTime<Utc>) -> sqlx::Result<Result<StandbySession, AlreadyActive>> {
+pub async fn start_standby(db: &PgPool, gid: i64, user: i64, reason: &str, ends: DateTime<Utc>, role: i64) -> sqlx::Result<Result<StandbySession, AlreadyActive>> {
     let row: Option<StandbySession> = sqlx::query_as(
-        "INSERT INTO standby_sessions (guild_id, user_id, reason, ends_at) VALUES ($1,$2,$3,$4) ON CONFLICT (guild_id, user_id) WHERE ended_at IS NULL DO NOTHING RETURNING *",
+        "INSERT INTO standby_sessions (guild_id, user_id, reason, ends_at, role_id) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (guild_id, user_id) WHERE ended_at IS NULL DO NOTHING RETURNING *",
     )
     .bind(gid)
     .bind(user)
     .bind(reason)
     .bind(ends)
+    .bind(role)
     .fetch_optional(db)
     .await?;
     Ok(row.ok_or(AlreadyActive))
 }
 
+/// Moves the end and replaces both jobs in one transaction, so a failure cannot leave a session with no end job.
 /// `None` when the session already ended.
 pub async fn extend_standby(db: &PgPool, id: i64, new_end: DateTime<Utc>) -> sqlx::Result<Option<StandbySession>> {
-    sqlx::query_as("UPDATE standby_sessions SET ends_at = $2 WHERE id = $1 AND ended_at IS NULL RETURNING *").bind(id).bind(new_end).fetch_optional(db).await
+    let mut tx = db.begin().await?;
+    let s: Option<StandbySession> = sqlx::query_as("UPDATE standby_sessions SET ends_at = $2 WHERE id = $1 AND ended_at IS NULL RETURNING *").bind(id).bind(new_end).fetch_optional(&mut *tx).await?;
+    let Some(s) = s else { return Ok(None) };
+    sqlx::query("UPDATE scheduled_jobs SET done = true WHERE guild_id = $1 AND kind IN ('standby_end','standby_warn') AND target_id = $2 AND NOT done").bind(s.guild_id).bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, target_id, run_at) VALUES ($1,'standby_end',$2,$3)").bind(s.guild_id).bind(id).bind(new_end).execute(&mut *tx).await?;
+    let warn_at = new_end - Duration::minutes(5);
+    if warn_at > Utc::now() {
+        sqlx::query("INSERT INTO scheduled_jobs (guild_id, kind, target_id, run_at) VALUES ($1,'standby_warn',$2,$3)").bind(s.guild_id).bind(id).bind(warn_at).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Some(s))
+}
+
+/// Sessions past their end that nobody ended (missed or failed end job).
+pub async fn overdue_sessions(db: &PgPool, now: DateTime<Utc>) -> sqlx::Result<Vec<StandbySession>> {
+    sqlx::query_as("SELECT * FROM standby_sessions WHERE ended_at IS NULL AND ends_at < $1 ORDER BY ends_at LIMIT 100").bind(now).fetch_all(db).await
 }
 
 /// `None` when the session already ended.
