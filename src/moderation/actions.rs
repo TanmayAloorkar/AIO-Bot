@@ -5,7 +5,8 @@ use crate::moderation::cases::{self, Actor, Case, CaseKind, NewCase};
 use crate::moderation::ladder::{self, LadderAction, LadderRule};
 use crate::moderation::perms::{is_absent, is_exempt_from_auto, member_facts};
 use crate::moderation::templates::{self, dm_kinds, TemplateVars};
-use crate::staff::store::is_on_standby;
+use crate::staff::appeals::{appeal_button_for, appeal_row};
+use crate::staff::store::{get_settings, is_on_standby};
 use crate::text::truncate;
 use crate::{settings, Data, Error, UserError};
 use chrono::{Duration, Utc};
@@ -102,8 +103,8 @@ pub(crate) fn discord_error(e: serenity::Error) -> Error {
     }
 }
 
-/// Returns true when the DM could not be delivered.
-async fn send_dm(ctx: &serenity::Context, data: &Data, req: &ActionRequest, number: i32) -> Result<bool, Error> {
+/// Returns true when the DM could not be delivered. `appeal` adds the Appeal button for this case.
+async fn send_dm(ctx: &serenity::Context, data: &Data, req: &ActionRequest, number: i32, appeal: bool) -> Result<bool, Error> {
     let gid = req.guild_id.get() as i64;
     let s = settings::get_or_create(&data.db, gid).await?;
     let template = match templates::get(&data.db, gid, req.kind).await? {
@@ -129,7 +130,11 @@ async fn send_dm(ctx: &serenity::Context, data: &Data, req: &ActionRequest, numb
             moderator: moderator.as_deref(),
         },
     );
-    Ok(req.target.direct_message(ctx, CreateMessage::new().content(text)).await.is_err())
+    let mut m = CreateMessage::new().content(text);
+    if appeal {
+        m = m.components(vec![appeal_row(number)]);
+    }
+    Ok(req.target.direct_message(ctx, m).await.is_err())
 }
 
 /// Callers have already run `authorize`. Creates no case if the Discord action fails.
@@ -163,7 +168,10 @@ pub async fn execute_with_dm(ctx: &serenity::Context, data: &Data, req: ActionRe
         number = Some(n);
         dm_failed = match dm {
             Some(text) => req.target.direct_message(ctx, CreateMessage::new().content(text)).await.is_err(),
-            None => send_dm(ctx, data, &req, n).await?,
+            None => {
+                let appeal = appeal_button_for(req.kind, &req.actor, false, true) && get_settings(&data.db, gid).await?.appeals_enabled;
+                send_dm(ctx, data, &req, n, appeal).await?
+            }
         };
     }
 

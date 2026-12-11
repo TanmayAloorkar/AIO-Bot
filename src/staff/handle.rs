@@ -1,6 +1,6 @@
 //! Router for `st:` buttons, selects and pop-ups, from the home guild or DMs.
 use super::ids::{BarBtn, StaffId};
-use super::{modmail, store};
+use super::{appeals, modmail, store};
 use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{refused, BAR};
 use crate::{Data, Error, UserError};
@@ -126,6 +126,20 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
         }
         StaffId::PickStaff(b, n) => deferred(ctx, ci, id, true, modmail::pick_staff(ctx, data, ci, b, n)).await,
         StaffId::PickSnippet(n) => deferred(ctx, ci, id, true, pick_snippet(ctx, data, ci, n)).await,
+        StaffId::AppealStart(c) => appeals::start(ctx, data, ci, c).await,
+        StaffId::AppealPick => {
+            let ComponentInteractionDataKind::StringSelect { values } = &ci.data.kind else { return say(ctx, ci, STALE).await };
+            let Some(c) = values.first().and_then(|v| v.parse::<u32>().ok()) else { return say(ctx, ci, STALE).await };
+            appeals::start(ctx, data, ci, c).await
+        }
+        StaffId::Accept(n) => deferred(ctx, ci, id, false, appeals::accept(ctx, data, ci.user.id, n)).await,
+        StaffId::Deny(n) => match appeals::check_decide(ctx, data, ci.user.id, n).await {
+            Ok(_) => {
+                ci.create_response(&ctx.http, CreateInteractionResponse::Modal(appeals::deny_modal(n))).await?;
+                Ok(())
+            }
+            Err(e) => refuse(ctx, ci, id, e).await,
+        },
         _ => say(ctx, ci, STALE).await,
     }
 }
@@ -149,18 +163,25 @@ async fn pick_snippet(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
 }
 
 async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -> Result<(), Error> {
-    let Some(id @ StaffId::ReplyModal(n, anon)) = StaffId::decode(&mi.data.custom_id) else {
+    let Some(id @ (StaffId::ReplyModal(..) | StaffId::AppealModal(_) | StaffId::DenyModal(_))) = StaffId::decode(&mi.data.custom_id) else {
         mi.create_response(&ctx.http, CreateInteractionResponse::Message(msg(refused(STALE, false), vec![]).ephemeral(true))).await?;
         return Ok(());
     };
     mi.create_response(&ctx.http, CreateInteractionResponse::Defer(CreateInteractionResponseMessage::new().ephemeral(true))).await?;
-    let res = async {
-        let t = ticket(data, mi.guild_id, n).await?;
-        let text = modal_values(mi).into_iter().next().unwrap_or_default();
-        modmail::send_reply(ctx, data, &t, &mi.user, &text, None, anon).await?;
-        Ok(modmail::reply_sent(anon))
-    }
-    .await;
+    let first = || modal_values(mi).into_iter().next().unwrap_or_default();
+    let res = match id {
+        StaffId::AppealModal(c) => appeals::submit(ctx, data, mi, c).await,
+        StaffId::DenyModal(n) => appeals::deny(ctx, data, mi.user.id, n, Some(first())).await,
+        StaffId::ReplyModal(n, anon) => {
+            async {
+                let t = ticket(data, mi.guild_id, n).await?;
+                modmail::send_reply(ctx, data, &t, &mi.user, &first(), None, anon).await?;
+                Ok(modmail::reply_sent(anon))
+            }
+            .await
+        }
+        _ => unreachable!("filtered above"),
+    };
     mi.edit_response(&ctx.http, EditInteractionResponse::new().embed(outcome_of(id, false, res)).allowed_mentions(Default::default())).await?;
     Ok(())
 }

@@ -112,7 +112,7 @@ async fn purge_due_deletes_only_due_unpreserved(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn appeal_is_separate_from_open_ticket(pool: PgPool) {
     open_or_append(&pool, 1, 42, "x", &[]).await.unwrap();
-    let a = create_appeal(&pool, 1, 42, 7, "answers").await.unwrap();
+    let a = create_appeal(&pool, 1, 42, 7, "answers").await.unwrap().unwrap();
     assert_eq!((a.kind.as_str(), a.case_number, a.status.as_str()), ("appeal", Some(7), "waiting"));
     assert_eq!(history(&pool, 1, 42).await.unwrap().len(), 2);
     assert_eq!(waiting(&pool, 1).await.unwrap().len(), 2);
@@ -236,4 +236,43 @@ async fn drop_newest_member_message_takes_only_the_last(pool: PgPool) {
     let left: Vec<String> = messages(&pool, 1, t.number).await.unwrap().into_iter().map(|(m, _)| m.content).collect();
     assert_eq!(left, ["first", "note", "later note"]);
     assert!(files(&pool, 1, t.number).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn appeal_double_create_is_refused(pool: PgPool) {
+    let (a, b) = tokio::join!(create_appeal(&pool, 1, 42, 7, "x"), create_appeal(&pool, 1, 42, 7, "y"));
+    let made: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().filter_map(Result::ok).collect();
+    assert_eq!(made.len(), 1);
+    assert_eq!(create_appeal(&pool, 1, 42, 7, "z").await.unwrap(), Err(AlreadyPending));
+    assert_eq!(history(&pool, 1, 42).await.unwrap().len(), 1);
+    // Another case, or the same case once decided, can be appealed.
+    assert!(create_appeal(&pool, 1, 42, 8, "x").await.unwrap().is_ok());
+    close(&pool, 1, made[0].number, 9, TicketStatus::Denied, Utc::now()).await.unwrap();
+    assert!(create_appeal(&pool, 1, 42, 7, "x").await.unwrap().is_ok());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deny_then_cooldown(pool: PgPool) {
+    use aio_bot::moderation::cases::{self, Actor, CaseKind, NewCase};
+    use aio_bot::staff::logic::appealable;
+    let nc = NewCase {
+        guild_id: 1,
+        kind: CaseKind::Kick,
+        target_id: 42,
+        actor: Actor::Moderator(9),
+        reason: None,
+        duration_secs: None,
+        expires_at: None,
+        dm_failed: false,
+        via_standby: false,
+    };
+    let c = cases::create(&pool, &nc).await.unwrap();
+    let now = Utc::now();
+    deny_appeal(&pool, 1, c.case_number, now).await.unwrap();
+    let denied = last_denial(&pool, 1, c.case_number).await.unwrap().unwrap();
+    let all = cases::history(&pool, 1, 42, false).await.unwrap();
+    let at = |t| appealable(&all, t, false, None, &[], &[(c.case_number, denied)], 7).len();
+    assert_eq!(at(now), 0);
+    assert_eq!(at(now + Duration::days(6)), 0);
+    assert_eq!(at(now + Duration::days(7) + Duration::seconds(1)), 1);
 }

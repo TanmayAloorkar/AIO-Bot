@@ -340,20 +340,28 @@ pub async fn open_or_append(db: &PgPool, gid: i64, member: i64, content: &str, f
     Ok((t, created))
 }
 
-/// Appeals never touch the member's modmail ticket: they are separate rows.
-pub async fn create_appeal(db: &PgPool, gid: i64, member: i64, case_number: i32, answers: &str) -> sqlx::Result<Ticket> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct AlreadyPending;
+
+/// Appeals never touch the member's modmail ticket: they are separate rows. One pending appeal per case (partial unique index).
+pub async fn create_appeal(db: &PgPool, gid: i64, member: i64, case_number: i32, answers: &str) -> sqlx::Result<Result<Ticket, AlreadyPending>> {
     let mut tx = db.begin().await?;
     let number = next_number(&mut tx, gid).await?;
-    let t: Ticket = sqlx::query_as(&format!("INSERT INTO tickets (guild_id, number, member_id, kind, case_number, status) VALUES ($1,$2,$3,'appeal',$4,'waiting') RETURNING {TICKET_COLS}"))
-        .bind(gid)
-        .bind(number)
-        .bind(member)
-        .bind(case_number)
-        .fetch_one(&mut *tx)
-        .await?;
+    let t: Option<Ticket> = sqlx::query_as(&format!(
+        "INSERT INTO tickets (guild_id, number, member_id, kind, case_number, status) VALUES ($1,$2,$3,'appeal',$4,'waiting') \
+         ON CONFLICT (guild_id, case_number) WHERE kind = 'appeal' AND status IN ('waiting','open') DO NOTHING RETURNING {TICKET_COLS}"
+    ))
+    .bind(gid)
+    .bind(number)
+    .bind(member)
+    .bind(case_number)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // Dropping the transaction rolls the counter back too.
+    let Some(t) = t else { return Ok(Err(AlreadyPending)) };
     insert_message(&mut tx, gid, number, member, MsgKind::Member, answers, &[]).await?;
     tx.commit().await?;
-    Ok(t)
+    Ok(Ok(t))
 }
 
 pub async fn ticket(db: &PgPool, gid: i64, number: i32) -> sqlx::Result<Option<Ticket>> {

@@ -37,6 +37,7 @@ CREATE TABLE tickets (
     PRIMARY KEY (guild_id, number)
 );
 CREATE UNIQUE INDEX tickets_one_open ON tickets (guild_id, member_id) WHERE kind = 'ticket' AND status IN ('waiting','open');
+CREATE UNIQUE INDEX tickets_one_appeal ON tickets (guild_id, case_number) WHERE kind = 'appeal' AND status IN ('waiting','open');
 CREATE INDEX tickets_channel ON tickets (channel_id) WHERE channel_id IS NOT NULL;
 CREATE INDEX tickets_purge ON tickets (purge_at) WHERE purge_at IS NOT NULL;
 

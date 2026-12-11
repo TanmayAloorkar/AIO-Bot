@@ -3,7 +3,7 @@ use super::ids::{BarBtn, StaffId};
 use super::logic::{can_close, can_handle_modmail, can_view_ticket, is_staff, page, upload_limit, Audience};
 use super::store::{self, MsgKind, NewFile, StoredFile, Ticket, TicketStatus};
 use super::transcript::{self, human_size};
-use super::{status, sticky};
+use super::{appeals, status, sticky};
 use crate::moderation::cases;
 use crate::invoker::Invoker;
 use crate::moderation::perms::{authorize, is_absent, member_facts, MemberFacts};
@@ -365,9 +365,12 @@ async fn card_info(ctx: &serenity::Context, data: &Data, t: &Ticket, status: Str
     })
 }
 
-/// Re-renders the card with `status`. No card yet: nothing to edit.
+/// Re-renders the card with `status`. No card yet: nothing to edit. An appeal card keeps its own layout until decided.
 pub async fn edit_card(ctx: &serenity::Context, data: &Data, t: &Ticket, status: String) -> Result<(), Error> {
     let (Some(ch), Some(m)) = (t.card_channel, t.card_message) else { return Ok(()) };
+    if t.kind == "appeal" {
+        return Ok(());
+    }
     let info = card_info(ctx, data, t, status).await?;
     ChannelId::new(ch as u64).edit_message(&ctx.http, MessageId::new(m as u64), EditMessage::new().embed(card_embed(&info))).await?;
     Ok(())
@@ -538,7 +541,11 @@ pub async fn open(ctx: &serenity::Context, data: &Data, ci: &ComponentInteractio
 /// Header, the Waiting backlog in order, then the bar. A failed header or relay is logged and skipped.
 async fn post_channel_start(ctx: &serenity::Context, data: &Data, t: &Ticket, member_user: &User, opener: UserId) -> Result<(), Error> {
     let Some(ch) = t.channel_id.map(|c| ChannelId::new(c as u64)) else { return Ok(()) };
-    if let Err(e) = ch.send_message(&ctx.http, CreateMessage::new().embed(header_embed(t.number, &member_user.name, opener))).await {
+    let mut header = CreateMessage::new().embed(header_embed(t.number, &member_user.name, opener));
+    if t.kind == "appeal" {
+        header = header.components(appeals::decision_row(t.number));
+    }
+    if let Err(e) = ch.send_message(&ctx.http, header).await {
         tracing::error!("ticket #{} header failed: {e}", t.number);
     }
     for (m, files) in store::messages(&data.db, t.guild_id, t.number).await?.into_iter().filter(|(m, _)| m.kind == MsgKind::Member) {
@@ -710,17 +717,21 @@ pub async fn close(ctx: &serenity::Context, data: &Data, number: i32, by: i64, r
     if let Err(e) = UserId::new(t.member_id as u64).direct_message(ctx, CreateMessage::new().embed(member_closed_dm(reason.as_deref()))).await {
         tracing::warn!("ticket #{number} close DM failed: {e}");
     }
-    if let Some(ch) = t.channel_id.map(|c| c as u64) {
-        data.staff.sticky.lock().expect("sticky lock").remove(&ch);
-        match ChannelId::new(ch).delete(&ctx.http).await {
-            Err(e) if !is_unknown_channel(&e) => tracing::warn!("deleting ticket #{number} channel failed: {e}"),
-            _ => {}
-        }
-    }
+    delete_channel(ctx, data, &t).await;
     if let Err(e) = edit_closed_card(ctx, data, &t).await {
         tracing::warn!("closed card update for ticket #{number} failed: {e:?}");
     }
     Ok(())
+}
+
+/// Deletes a closed ticket's channel, if it had one. Failures are logged.
+pub async fn delete_channel(ctx: &serenity::Context, data: &Data, t: &Ticket) {
+    let Some(ch) = t.channel_id.map(|c| c as u64) else { return };
+    data.staff.sticky.lock().expect("sticky lock").remove(&ch);
+    match ChannelId::new(ch).delete(&ctx.http).await {
+        Err(e) if !is_unknown_channel(&e) => tracing::warn!("deleting ticket #{} channel failed: {e}", t.number),
+        _ => {}
+    }
 }
 
 async fn closed_card_for(data: &Data, t: &Ticket) -> Result<(CreateEmbed, Vec<CreateActionRow>), Error> {
