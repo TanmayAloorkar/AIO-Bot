@@ -366,6 +366,10 @@ async fn status_roundtrip_and_due_offline(pool: PgPool) {
     set_offline_since(&pool, 2, 10, Some(t0)).await.unwrap();
     set_status(&pool, 2, 10, "available", None).await.unwrap();
     assert!(expire_offline(&pool, Utc::now()).await.unwrap().is_empty());
+    // Startup clears every stale offline time.
+    set_offline_since(&pool, 2, 10, Some(t0)).await.unwrap();
+    clear_offline(&pool).await.unwrap();
+    assert!(expire_offline(&pool, Utc::now()).await.unwrap().is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]

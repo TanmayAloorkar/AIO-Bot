@@ -69,8 +69,15 @@ async fn build_client(token: &str, pool: sqlx::PgPool, guild_id: u64, intents: s
                 )
                 .await?;
                 // Connected with the Presence Intent: auto-unavailable works (spec §13).
+                // Logged, not returned: a setup error would stop the bot.
                 if presences {
-                    aio_bot::staff::store::set_presence_ok(&pool, guild_id as i64, true).await?;
+                    if let Err(e) = aio_bot::staff::store::set_presence_ok(&pool, guild_id as i64, true).await {
+                        tracing::error!("recording presence_ok=true failed: {e}");
+                    }
+                }
+                // Before the scheduler's first expiry: stale offline times would mark members unavailable.
+                if let Err(e) = aio_bot::staff::store::clear_offline(&pool).await {
+                    tracing::error!("clearing stale offline times failed: {e}");
                 }
                 let data = Data {
                     db: pool,

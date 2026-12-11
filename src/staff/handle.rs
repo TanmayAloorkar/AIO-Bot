@@ -142,12 +142,12 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             Err(e) => refuse(ctx, ci, id, e).await,
         },
         StaffId::StandbyEnd(_) | StaffId::StandbyBlock(_) | StaffId::StandbyExtend(_) => standby::on_button(ctx, data, ci, id).await,
-        StaffId::Status(k) => {
-            ci.create_response(&ctx.http, CreateInteractionResponse::Modal(status::status_modal(k))).await?;
-            Ok(())
-        }
-        StaffId::HandoffAdd => {
-            ci.create_response(&ctx.http, CreateInteractionResponse::Modal(status::handoff_modal())).await?;
+        StaffId::Status(_) | StaffId::HandoffAdd => {
+            if let Err(e) = status::require_staff(ctx, data, ci.user.id).await {
+                return refuse(ctx, ci, id, e).await;
+            }
+            let modal = if let StaffId::Status(k) = id { status::status_modal(k) } else { status::handoff_modal() };
+            ci.create_response(&ctx.http, CreateInteractionResponse::Modal(modal)).await?;
             Ok(())
         }
         StaffId::HandoffResolvePick => {

@@ -24,6 +24,8 @@ pub struct Runtime {
     pub sticky: Mutex<HashMap<u64, u64>>,
     /// Status board debounce (home guild only).
     pub board: Mutex<status::BoardState>,
+    /// Held while the board is edited or posted.
+    pub board_post: tokio::sync::Mutex<()>,
 }
 
 impl Runtime {

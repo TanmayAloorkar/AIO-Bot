@@ -711,6 +711,12 @@ pub async fn set_offline_since(db: &PgPool, gid: i64, user: i64, since: Option<D
     Ok(())
 }
 
+/// At startup: offline times from before the restart are stale; the GuildCreate presence sync sets them again.
+pub async fn clear_offline(db: &PgPool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE staff_status SET offline_since=NULL WHERE offline_since IS NOT NULL").execute(db).await?;
+    Ok(())
+}
+
 /// Available members offline since `before` or earlier become unavailable with no note, in one step. Returns (guild, user).
 pub async fn expire_offline(db: &PgPool, before: DateTime<Utc>) -> sqlx::Result<Vec<(i64, i64)>> {
     sqlx::query_as(

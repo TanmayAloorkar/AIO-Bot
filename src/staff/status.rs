@@ -3,6 +3,7 @@ use super::ids::{StaffId, StatusKind};
 use super::logic::{board_outcome, is_staff, ping_targets, render_board, Audience, BoardData, BoardOutcome, Ping, HANDOFF_MAX, NOTE_MAX, OFFLINE_MINS};
 use super::{modmail, store};
 use crate::invoker::Invoker;
+use crate::moderation::perms::{is_absent, member_facts};
 use crate::reply::{self, Tone, BAR};
 use crate::{settings, Data, Error, UserError};
 use chrono::Utc;
@@ -70,7 +71,7 @@ pub fn validate_note(note: Option<&str>) -> Result<Option<String>, String> {
 }
 
 /// Staff means mod roles, Administrators and sub-staff roles (spec §13), in the home guild.
-async fn require_staff(ctx: &serenity::Context, data: &Data, user: UserId) -> Result<(), Error> {
+pub(crate) async fn require_staff(ctx: &serenity::Context, data: &Data, user: UserId) -> Result<(), Error> {
     let facts = modmail::facts_of(ctx, data, user).await?;
     let g = data.home_guild.get() as i64;
     let (ss, gs) = (store::get_settings(&data.db, g).await?, settings::get_or_create(&data.db, g).await?);
@@ -81,8 +82,25 @@ async fn require_staff(ctx: &serenity::Context, data: &Data, user: UserId) -> Re
     }
 }
 
+/// Leaves room in a 4096-character description for a title line and a status note.
+const NOTES_BUDGET: usize = 3800;
+
+/// Whole lines only, newest first, then "...and N more" for those that don't fit in `NOTES_BUDGET` characters.
 fn note_lines(notes: &[store::HandoffNote]) -> String {
-    notes.iter().map(|n| format!("**#{}** {} (<@{}>, <t:{}:R>)", n.id, n.text, n.author_id, n.created_at.timestamp())).collect::<Vec<_>>().join("\n")
+    let mut out: Vec<String> = vec![];
+    let mut used = 0;
+    for (i, n) in notes.iter().enumerate() {
+        let line = format!("**#{}** {} (<@{}>, <t:{}:R>)", n.id, n.text, n.author_id, n.created_at.timestamp());
+        // Reserve room for the "more" line whenever notes would remain after this one.
+        let more = if i + 1 < notes.len() { 30 } else { 0 };
+        if used + line.chars().count() + 1 + more > NOTES_BUDGET {
+            out.push(format!("...and {} more", notes.len() - i));
+            break;
+        }
+        used += line.chars().count() + 1;
+        out.push(line);
+    }
+    out.join("\n")
 }
 
 /// Sets the invoker's status. Switching to available also shows the open handoff notes (spec §7.4).
@@ -93,6 +111,13 @@ pub async fn set(inv: &Invoker<'_>, kind: StatusKind, note: Option<&str>) -> Res
     let g = data.home_guild.get() as i64;
     let (stored, emoji, label) = kind_info(kind);
     store::set_status(&data.db, g, inv.user.id.get() as i64, stored, note.as_deref()).await?;
+    // Marked available while already offline: start the 15 minutes now, since no presence change will come.
+    if kind == StatusKind::Available && store::get_settings(&data.db, g).await?.presence_ok {
+        let online = ctx.cache.guild(data.home_guild).is_some_and(|gd| gd.presences.get(&inv.user.id).is_some_and(|p| p.status != OnlineStatus::Offline));
+        if !online {
+            store::set_offline_since(&data.db, g, inv.user.id.get() as i64, Some(Utc::now())).await?;
+        }
+    }
     refresh_board(ctx, data, data.home_guild).await;
     let mut parts = vec![];
     if let Some(n) = &note {
@@ -104,7 +129,7 @@ pub async fn set(inv: &Invoker<'_>, kind: StatusKind, note: Option<&str>) -> Res
     }
     let mut e = CreateEmbed::new().colour(BAR).title(format!("{emoji} You're {}", label.to_lowercase()));
     if !parts.is_empty() {
-        e = e.description(cut(&parts.join("\n\n"), 4096));
+        e = e.description(parts.join("\n\n"));
     }
     Ok(e)
 }
@@ -144,7 +169,7 @@ pub async fn handoff_list(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let (ctx, data) = (inv.ctx, inv.data);
     require_staff(ctx, data, inv.user.id).await?;
     let notes = store::handoff_open(&data.db, data.home_guild.get() as i64).await?;
-    let body = if notes.is_empty() { "No open handoff notes. Add one with /handoff add.".into() } else { cut(&note_lines(&notes), 4096) };
+    let body = if notes.is_empty() { "No open handoff notes. Add one with /handoff add.".into() } else { note_lines(&notes) };
     Ok(CreateEmbed::new().colour(BAR).title(format!("{HANDOFF_EMOJI} Handoff notes ({} open)", notes.len())).description(body))
 }
 
@@ -176,7 +201,7 @@ pub async fn refresh_board(ctx: &serenity::Context, data: &Data, gid: GuildId) {
         return;
     }
     let wait = {
-        let mut b = data.staff.board.lock().expect("board lock");
+        let mut b = data.staff.board.lock().unwrap_or_else(|e| e.into_inner());
         if b.pending {
             return;
         }
@@ -186,8 +211,10 @@ pub async fn refresh_board(ctx: &serenity::Context, data: &Data, gid: GuildId) {
     let (ctx, data) = (ctx.clone(), data.clone());
     tokio::spawn(async move {
         tokio::time::sleep(wait).await;
+        // One post at a time, so a slow repost can't race another into a second board.
+        let _posting = data.staff.board_post.lock().await;
         {
-            let mut b = data.staff.board.lock().expect("board lock");
+            let mut b = data.staff.board.lock().unwrap_or_else(|e| e.into_inner());
             b.pending = false;
             b.last = Instant::now();
         }
@@ -197,9 +224,13 @@ pub async fn refresh_board(ctx: &serenity::Context, data: &Data, gid: GuildId) {
     });
 }
 
-async fn board_data(data: &Data, g: i64) -> Result<BoardData, Error> {
+async fn board_data(ctx: &serenity::Context, data: &Data, g: i64) -> Result<BoardData, Error> {
     let mut d = BoardData::default();
-    for r in store::statuses(&data.db, g).await? {
+    let rows = store::statuses(&data.db, g).await?;
+    let (ss, gs) = (store::get_settings(&data.db, g).await?, settings::get_or_create(&data.db, g).await?);
+    let ids: Vec<i64> = rows.iter().map(|r| r.user_id).collect();
+    let staff: std::collections::HashSet<i64> = current_staff(ctx, data.home_guild, &ids, &gs, &ss).await?.into_iter().map(|(u, _)| u).collect();
+    for r in rows.into_iter().filter(|r| staff.contains(&r.user_id)) {
         let entry = (r.user_id, r.note);
         match r.status.as_str() {
             "available" => d.available.push(entry),
@@ -223,7 +254,7 @@ async fn post_board(ctx: &serenity::Context, data: &Data) -> Result<(), Error> {
     let g = data.home_guild.get() as i64;
     let ss = store::get_settings(&data.db, g).await?;
     let Some(ch) = ss.staff_channel.map(|c| ChannelId::new(c as u64)) else { return Ok(()) };
-    let (title, desc) = render_board(&board_data(data, g).await?, Utc::now());
+    let (title, desc) = render_board(&board_data(ctx, data, g).await?, Utc::now());
     let embed = CreateEmbed::new().colour(BAR).title(title).description(desc);
     if let Some(m) = ss.board_message {
         let edit = EditMessage::new().embed(embed.clone()).components(board_rows());
@@ -278,7 +309,7 @@ pub async fn tick(ctx: &serenity::Context, data: &Data) {
         if store::get_settings(&data.db, g).await?.presence_ok && !store::expire_offline(&data.db, Utc::now() - chrono::Duration::minutes(OFFLINE_MINS)).await?.is_empty() {
             refresh_board(ctx, data, data.home_guild).await;
         }
-        let stale = data.staff.board.lock().expect("board lock").last.elapsed() >= STANDBY_REFRESH;
+        let stale = data.staff.board.lock().unwrap_or_else(|e| e.into_inner()).last.elapsed() >= STANDBY_REFRESH;
         if stale && !store::active_sessions(&data.db, g).await?.is_empty() {
             refresh_board(ctx, data, data.home_guild).await;
         }
@@ -295,17 +326,25 @@ async fn targets(ctx: &serenity::Context, data: &Data, gid: GuildId, audience: A
     let ss = store::get_settings(&data.db, g).await?;
     let gs = settings::get_or_create(&data.db, g).await?;
     let ids = store::available_staff(&data.db, g).await?;
-    // Roles come from the member cache; a member missing from it counts as holding no roles.
-    let available: Vec<(i64, Vec<i64>)> = {
-        let guild = ctx.cache.guild(gid);
-        ids.iter()
-            .map(|&u| {
-                let roles = guild.as_ref().and_then(|g| g.members.get(&UserId::new(u as u64))).map(|m| m.roles.iter().map(|r| r.get() as i64).collect()).unwrap_or_default();
-                (u, roles)
-            })
-            .collect()
-    };
+    let available = current_staff(ctx, gid, &ids, &gs, &ss).await?;
     Ok(ping_targets(&available, audience, &ss, &gs))
+}
+
+/// Of `ids`, the members who are still staff now, with their roles. Members who left or lost their staff roles are dropped.
+async fn current_staff(ctx: &serenity::Context, gid: GuildId, ids: &[i64], gs: &settings::GuildSettings, ss: &store::StaffSettings) -> Result<Vec<(i64, Vec<i64>)>, Error> {
+    let mut out = vec![];
+    for &u in ids {
+        // Cache first, HTTP when the member isn't cached.
+        let m = match gid.member(ctx, UserId::new(u as u64)).await {
+            Ok(m) => m,
+            Err(e) if is_absent(&e) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if is_staff(&member_facts(ctx, gid, &m).await?, gs, ss) {
+            out.push((u, m.roles.iter().map(|r| r.get() as i64).collect()));
+        }
+    }
+    Ok(out)
 }
 
 fn render(p: &Ping) -> (String, CreateAllowedMentions) {
@@ -345,6 +384,19 @@ mod tests {
         assert_eq!(validate_note(Some(" till 11pm ")), Ok(Some("till 11pm".into())));
         assert_eq!(validate_note(Some(&"é".repeat(NOTE_MAX))), Ok(Some("é".repeat(NOTE_MAX))));
         assert_eq!(validate_note(Some(&"a".repeat(NOTE_MAX + 1))), Err("A status note is at most 60 characters.".into()));
+    }
+
+    #[test]
+    fn note_lines_cut_by_whole_lines() {
+        let at = Utc::now();
+        let notes: Vec<store::HandoffNote> = (0..30).map(|i| store::HandoffNote { id: 30 - i, text: "n".repeat(HANDOFF_MAX), author_id: i64::MAX, created_at: at }).collect();
+        let s = note_lines(&notes);
+        assert!(s.chars().count() <= NOTES_BUDGET, "{}", s.chars().count());
+        let lines: Vec<&str> = s.lines().collect();
+        let shown = lines.len() - 1;
+        assert_eq!(*lines.last().unwrap(), format!("...and {} more", 30 - shown));
+        assert!(lines[..shown].iter().all(|l| l.ends_with(":R>)")));
+        assert_eq!(note_lines(&notes[..2]).lines().count(), 2);
     }
 
     #[test]
