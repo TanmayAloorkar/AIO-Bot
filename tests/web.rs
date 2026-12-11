@@ -142,3 +142,24 @@ async fn changes_page_paginates(pool: PgPool) {
     let (rest, more) = aio_bot::web::pages::changes::page_data(&pool, 1, &ChangeFilter::default(), next).await.unwrap();
     assert_eq!((rest.len(), more), (10, None));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn prune_drops_expired_sessions(pool: PgPool) {
+    let live = create_session(&pool, 1, 5).await.unwrap();
+    let dead = create_session(&pool, 1, 6).await.unwrap();
+    sqlx::query("UPDATE dashboard_sessions SET expires_at = now() - interval '1 minute' WHERE id = $1").bind(&dead.id).execute(&pool).await.unwrap();
+    let fresh = new_state(&pool).await.unwrap();
+    let old = new_state(&pool).await.unwrap();
+    sqlx::query("UPDATE oauth_states SET created_at = now() - interval '11 minutes' WHERE state = $1").bind(&old).execute(&pool).await.unwrap();
+    assert_eq!(prune(&pool).await.unwrap(), 2);
+    assert!(session(&pool, &live.id).await.unwrap().is_some());
+    assert!(take_state(&pool, &fresh).await.unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn daily_prune_keeps_recent(pool: PgPool) {
+    sqlx::query("INSERT INTO automod_hits (guild_id, day, kind, hits) VALUES (1, CURRENT_DATE - 91, 'links', 1), (1, CURRENT_DATE - 89, 'links', 1)").execute(&pool).await.unwrap();
+    aio_bot::scheduler::daily_prune(&pool).await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM automod_hits").fetch_one(&pool).await.unwrap();
+    assert_eq!(left, 1);
+}

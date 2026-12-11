@@ -10,6 +10,29 @@ use std::time::Duration;
 const REASON: &str = "Tempban expired";
 
 /// Runs due jobs every 30 s. The first tick is immediate, so jobs missed while offline run at startup.
+/// Once a day: old ban records, closed modmail past 30 days, the change log past 180 days,
+/// AutoMod hit counts past 90 days, and expired dashboard sessions and sign-in states.
+pub async fn daily_prune(db: &sqlx::PgPool) {
+    if let Err(e) = crate::protection::store::prune_bans(db, Utc::now() - chrono::Duration::days(30)).await {
+        tracing::warn!("scheduler: pruning ban records failed: {e}");
+    }
+    // Closed modmail transcripts past their 30 days; purge_at in the past catches up after downtime.
+    match crate::staff::store::purge_due(db, Utc::now()).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("scheduler: purged {n} modmail tickets"),
+        Err(e) => tracing::warn!("scheduler: purging modmail tickets failed: {e}"),
+    }
+    if let Err(e) = crate::changes::prune(db, Utc::now() - chrono::Duration::days(180)).await {
+        tracing::warn!("scheduler: pruning the change log failed: {e}");
+    }
+    if let Err(e) = crate::automod::store::prune_hits(db, Utc::now().date_naive() - chrono::Duration::days(90)).await {
+        tracing::warn!("scheduler: pruning automod hit counts failed: {e}");
+    }
+    if let Err(e) = crate::web::store::prune(db).await {
+        tracing::warn!("scheduler: pruning dashboard sessions failed: {e}");
+    }
+}
+
 pub async fn run(ctx: serenity::Context, data: Data) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     let mut last_prune: Option<std::time::Instant> = None;
@@ -18,15 +41,7 @@ pub async fn run(ctx: serenity::Context, data: Data) {
         // Ban records only matter for 30 days; prune once a day.
         if last_prune.is_none_or(|t| t.elapsed() >= Duration::from_secs(24 * 3600)) {
             last_prune = Some(std::time::Instant::now());
-            if let Err(e) = crate::protection::store::prune_bans(&data.db, Utc::now() - chrono::Duration::days(30)).await {
-                tracing::warn!("scheduler: pruning ban records failed: {e}");
-            }
-            // Closed modmail transcripts past their 30 days; purge_at in the past catches up after downtime.
-            match crate::staff::store::purge_due(&data.db, Utc::now()).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!("scheduler: purged {n} modmail tickets"),
-                Err(e) => tracing::warn!("scheduler: purging modmail tickets failed: {e}"),
-            }
+            daily_prune(&data.db).await;
         }
         crate::protection::raid::tick(&ctx, &data).await;
         crate::staff::standby::sweep(&ctx, &data).await;
