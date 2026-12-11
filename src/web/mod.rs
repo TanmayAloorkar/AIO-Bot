@@ -1,5 +1,9 @@
 //! The staff web dashboard (spec 2026-12-11): an axum server inside the bot process.
+// Handlers return a ready Response as their error (axum's rejection style); boxing it buys nothing.
+#![allow(clippy::result_large_err)]
 pub mod assets;
+pub mod auth;
+pub mod store;
 pub mod html;
 
 use crate::Data;
@@ -7,7 +11,7 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
@@ -57,11 +61,26 @@ pub struct WebState {
 pub fn router(state: WebState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/login", get(auth::login))
+        .route("/auth/start", get(auth::start))
+        .route("/auth/callback", get(auth::callback))
+        .route("/logout", post(auth::logout))
+        .route("/logout/everywhere", post(auth::logout_everywhere))
+        .route("/", get(home))
         .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::CSS) }))
         .route("/assets/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::JS) }))
         .fallback(not_found)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Placeholder until the Overview page exists.
+async fn home(staff: auth::Staff) -> Response {
+    Html(html::page(
+        &html::Shell { title: "Overview", active: html::NavItem::Overview, user_name: staff.member.display_name(), role_label: staff.role_label(), guild_name: "", csrf: &staff.session.csrf },
+        "",
+    ))
+    .into_response()
 }
 
 async fn not_found() -> Response {

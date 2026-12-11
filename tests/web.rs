@@ -30,3 +30,77 @@ async fn healthz_and_404() {
     let css = reqwest::get(format!("{base}/assets/app.css")).await.unwrap();
     assert!(css.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
 }
+
+use aio_bot::web::store::*;
+use chrono::Utc;
+use sqlx::PgPool;
+
+#[sqlx::test(migrations = "./migrations")]
+async fn state_single_use(pool: PgPool) {
+    let s = new_state(&pool).await.unwrap();
+    assert!(s.len() >= 64);
+    assert!(take_state(&pool, &s).await.unwrap());
+    assert!(!take_state(&pool, &s).await.unwrap());
+    let old = new_state(&pool).await.unwrap();
+    sqlx::query("UPDATE oauth_states SET created_at = now() - interval '11 minutes' WHERE state = $1").bind(&old).execute(&pool).await.unwrap();
+    assert!(!take_state(&pool, &old).await.unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn session_expires_and_renews(pool: PgPool) {
+    let s = create_session(&pool, 1, 5).await.unwrap();
+    assert_ne!(s.id, s.csrf);
+    sqlx::query("UPDATE dashboard_sessions SET expires_at = now() + interval '1 hour' WHERE id = $1").bind(&s.id).execute(&pool).await.unwrap();
+    let live = session(&pool, &s.id).await.unwrap().unwrap();
+    assert!(live.expires_at > Utc::now() + chrono::Duration::days(6));
+    sqlx::query("UPDATE dashboard_sessions SET expires_at = now() - interval '1 second' WHERE id = $1").bind(&s.id).execute(&pool).await.unwrap();
+    assert!(session(&pool, &s.id).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn end_all_only_that_user(pool: PgPool) {
+    let a1 = create_session(&pool, 1, 5).await.unwrap();
+    let a2 = create_session(&pool, 1, 5).await.unwrap();
+    let b = create_session(&pool, 1, 6).await.unwrap();
+    end_all(&pool, 1, 5).await.unwrap();
+    assert!(session(&pool, &a1.id).await.unwrap().is_none());
+    assert!(session(&pool, &a2.id).await.unwrap().is_none());
+    assert!(session(&pool, &b.id).await.unwrap().is_some());
+    assert_eq!(recent_sign_ins(&pool, 1, 10).await.unwrap().iter().map(|r| r.0).collect::<Vec<_>>(), vec![6]);
+    end_everyone(&pool, 1).await.unwrap();
+    assert!(session(&pool, &b.id).await.unwrap().is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn dashboard_roles_saved_and_logged(pool: PgPool) {
+    let by = aio_bot::changes::ChangeBy { user: 5, source: aio_bot::changes::Source::Dashboard };
+    assert_eq!(get_roles(&pool, 1).await.unwrap().0, Vec::<i64>::new());
+    set_roles(&pool, 1, &[7, 8], &by).await.unwrap();
+    assert_eq!(get_roles(&pool, 1).await.unwrap().0, vec![7, 8]);
+    let log = aio_bot::changes::list(&pool, 1, &Default::default(), None, 10).await.unwrap();
+    assert_eq!((log[0].area.as_str(), log[0].new.as_str()), ("Dashboard access", "<@&7>, <@&8>"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn callback_with_bad_state_is_403(pool: PgPool) {
+    let base = serve(WebState { cfg: Arc::new(cfg()), db: pool, bot: None }).await;
+    let r = reqwest::get(format!("{base}/auth/callback?code=x&state=forged")).await.unwrap();
+    assert_eq!(r.status(), 403);
+    let none = reqwest::get(format!("{base}/auth/callback?code=x")).await.unwrap();
+    assert_eq!(none.status(), 403);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signed_out_pages_redirect_to_login(pool: PgPool) {
+    let base = serve(WebState { cfg: Arc::new(cfg()), db: pool, bot: None }).await;
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let r = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/login");
+    let r = client.get(format!("{base}/auth/start")).send().await.unwrap();
+    let to = r.headers()["location"].to_str().unwrap().to_string();
+    assert!(to.starts_with("https://discord.com/oauth2/authorize?"), "{to}");
+    assert!(to.contains("scope=identify") && to.contains("state=") && to.contains("redirect_uri=http%3A%2F%2Flocalhost%3A8080%2Fauth%2Fcallback"), "{to}");
+    let login = client.get(format!("{base}/login")).send().await.unwrap();
+    assert_eq!(login.status(), 200);
+}
