@@ -127,3 +127,28 @@ pub async fn count_since(db: &PgPool, guild: i64, since: DateTime<Utc>) -> sqlx:
 pub async fn prune(db: &PgPool, before: DateTime<Utc>) -> sqlx::Result<u64> {
     Ok(sqlx::query("DELETE FROM settings_changes WHERE at < $1").bind(before).execute(db).await?.rows_affected())
 }
+
+/// A settings table whose `updated_at` marks the version a dashboard page loaded (spec §10.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTable {
+    Guild,
+    Safety,
+    Protection,
+    Staff,
+    CommandOverrides,
+    DashboardRoles,
+}
+
+/// When the guild's rows in `table` last changed; the Unix epoch when there are none yet.
+pub async fn updated_at(db: &PgPool, table: SettingsTable, guild: i64) -> sqlx::Result<DateTime<Utc>> {
+    let t = match table {
+        SettingsTable::Guild => "guild_settings",
+        SettingsTable::Safety => "safety_settings",
+        SettingsTable::Protection => "protection_settings",
+        SettingsTable::Staff => "staff_settings",
+        SettingsTable::CommandOverrides => "command_overrides",
+        SettingsTable::DashboardRoles => "dashboard_roles",
+    };
+    let at: Option<DateTime<Utc>> = sqlx::query_scalar(&format!("SELECT max(updated_at) FROM {t} WHERE guild_id = $1")).bind(guild).fetch_one(db).await?;
+    Ok(at.unwrap_or(DateTime::UNIX_EPOCH))
+}

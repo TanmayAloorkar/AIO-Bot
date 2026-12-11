@@ -52,7 +52,7 @@ where
     require_manage_server(inv).await?;
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     change(&mut s).map_err(UserError)?;
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok((view_embed(&s), s))
 }
 

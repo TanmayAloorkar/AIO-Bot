@@ -14,7 +14,7 @@ async fn settings_default_and_save(pool: PgPool) {
     s.quiz_questions = vec!["q1".into()];
     s.quiz_answers = vec!["".into()];
     s.lockdown_channels = vec![5];
-    save_settings(&pool, &s).await.unwrap();
+    save_settings(&pool, &s, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(get_settings(&pool, 1).await.unwrap(), s);
     assert_eq!(get_settings(&pool, 2).await.unwrap().lockdown_channels, Vec::<i64>::new());
 }

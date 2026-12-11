@@ -480,7 +480,7 @@ pub async fn create_role(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     inv.guild_id.edit_role_position(&inv.ctx.http, role.id, top.saturating_sub(1).max(1)).await.map_err(discord_error)?;
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.quarantine_role_id = Some(role.id.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let (updated, failed) = sync(inv.ctx, inv.guild_id, role.id, &s).await?;
     Ok(sync_reply("🚧 Created role Quarantined", updated, failed))
 }

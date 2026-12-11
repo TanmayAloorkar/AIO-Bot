@@ -56,3 +56,32 @@ async fn prune_drops_old_rows(pool: PgPool) {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].key, "new");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settings_save_records_diff(pool: PgPool) {
+    let mut s = aio_bot::settings::get_or_create(&pool, 1).await.unwrap();
+    s.mod_roles = vec![7];
+    aio_bot::settings::save(&pool, &s, &by(5, Source::Slash)).await.unwrap();
+    let rows = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let r = &rows[0];
+    assert_eq!((r.area.as_str(), r.key.as_str(), r.old.as_str(), r.new.as_str(), r.source.as_str(), r.user_id), ("Moderation", "mod_roles", "—", "<@&7>", "/config", 5));
+    aio_bot::settings::save(&pool, &s, &by(5, Source::Slash)).await.unwrap();
+    assert_eq!(list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap().len(), 1, "unchanged save adds nothing");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn save_bumps_updated_at(pool: PgPool) {
+    let s = aio_bot::settings::get_or_create(&pool, 1).await.unwrap();
+    let before = updated_at(&pool, SettingsTable::Guild, 1).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    aio_bot::settings::save(&pool, &s, &by(5, Source::Panel)).await.unwrap();
+    assert!(updated_at(&pool, SettingsTable::Guild, 1).await.unwrap() > before);
+}
+
+#[test]
+fn source_names() {
+    assert_eq!(Source::Dashboard.as_str(), "dashboard");
+    assert_eq!(Source::Panel.as_str(), "panel");
+    assert_eq!(Source::Slash.as_str(), "/config");
+}

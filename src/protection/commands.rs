@@ -73,7 +73,7 @@ async fn load(inv: &Invoker<'_>) -> Result<ProtectionSettings, Error> {
 }
 
 async fn save(inv: &Invoker<'_>, s: &ProtectionSettings) -> Result<(), Error> {
-    Ok(store::save_settings(&inv.data.db, s).await?)
+    Ok(store::save_settings(&inv.data.db, s, &inv.by()).await?)
 }
 
 fn onoff(on: bool) -> String {

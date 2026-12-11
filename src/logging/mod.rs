@@ -54,7 +54,12 @@ impl LogCategory {
     }
 }
 
-pub async fn set_channel(db: &PgPool, guild_id: i64, cat: LogCategory, channel_id: i64) -> Result<(), sqlx::Error> {
+pub async fn set_channel(db: &PgPool, guild_id: i64, cat: LogCategory, channel_id: i64, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let old = channel_for(db, guild_id, cat).await?;
+    if old != Some(channel_id) {
+        let mut c = db.acquire().await?;
+        crate::changes::record(&mut c, guild_id, by, "Logs", &[(cat.as_str(), crate::changes::opt(old.map(|c| format!("<#{c}>"))), format!("<#{channel_id}>"))]).await?;
+    }
     sqlx::query(
         "INSERT INTO log_channels (guild_id, category, channel_id) VALUES ($1, $2, $3) \
          ON CONFLICT (guild_id, category) DO UPDATE SET channel_id = EXCLUDED.channel_id",
@@ -67,7 +72,11 @@ pub async fn set_channel(db: &PgPool, guild_id: i64, cat: LogCategory, channel_i
     Ok(())
 }
 
-pub async fn clear(db: &PgPool, guild_id: i64, cat: LogCategory) -> Result<bool, sqlx::Error> {
+pub async fn clear(db: &PgPool, guild_id: i64, cat: LogCategory, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    if let Some(old) = channel_for(db, guild_id, cat).await? {
+        let mut c = db.acquire().await?;
+        crate::changes::record(&mut c, guild_id, by, "Logs", &[(cat.as_str(), format!("<#{old}>"), "—".into())]).await?;
+    }
     let r = sqlx::query("DELETE FROM log_channels WHERE guild_id = $1 AND category = $2")
         .bind(guild_id)
         .bind(cat.as_str())

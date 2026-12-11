@@ -24,11 +24,13 @@ pub async fn get_settings(db: &PgPool, guild_id: i64) -> Result<SafetySettings, 
     sqlx::query_as("SELECT * FROM safety_settings WHERE guild_id = $1").bind(guild_id).fetch_one(db).await
 }
 
-pub async fn save_settings(db: &PgPool, s: &SafetySettings) -> Result<(), sqlx::Error> {
+pub async fn save_settings(db: &PgPool, s: &SafetySettings, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let old: SafetySettings = sqlx::query_as("SELECT * FROM safety_settings WHERE guild_id = $1 FOR UPDATE").bind(s.guild_id).fetch_one(&mut *tx).await?;
     sqlx::query(
         "UPDATE safety_settings SET quarantine_role_id=$2, review_channel_id=$3, deny_action=$4, verify_mode=$5, \
          verify_review=$6, verify_channel_id=$7, verify_roles=$8, verify_description=$9, verify_message_id=$10, \
-         quiz_questions=$11, quiz_answers=$12, lockdown_channels=$13, lockdown_message=$14 WHERE guild_id=$1",
+         quiz_questions=$11, quiz_answers=$12, lockdown_channels=$13, lockdown_message=$14, updated_at=now() WHERE guild_id=$1",
     )
     .bind(s.guild_id)
     .bind(s.quarantine_role_id)
@@ -44,9 +46,10 @@ pub async fn save_settings(db: &PgPool, s: &SafetySettings) -> Result<(), sqlx::
     .bind(&s.quiz_answers)
     .bind(&s.lockdown_channels)
     .bind(&s.lockdown_message)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    crate::changes::record(&mut tx, s.guild_id, by, <SafetySettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, s)).await?;
+    tx.commit().await
 }
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
@@ -177,4 +180,25 @@ pub async fn lockdown_clear_channel(db: &PgPool, guild_id: i64, channel_id: i64)
 pub async fn lockdown_clear(db: &PgPool, guild_id: i64) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM lockdown_channels WHERE guild_id=$1").bind(guild_id).execute(db).await?;
     Ok(())
+}
+
+impl crate::changes::Audited for SafetySettings {
+    const AREA: &'static str = "Safety";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        use crate::changes::{channels, opt, roles};
+        vec![
+            ("quarantine_role", roles(&self.quarantine_role_id.into_iter().collect::<Vec<_>>())),
+            ("review_channel", channels(&self.review_channel_id.into_iter().collect::<Vec<_>>())),
+            ("deny_action", self.deny_action.clone()),
+            ("verify_mode", self.verify_mode.clone()),
+            ("verify_review", self.verify_review.clone()),
+            ("verify_channel", opt(self.verify_channel_id.map(|c| format!("<#{c}>")))),
+            ("verify_roles", roles(&self.verify_roles)),
+            ("verify_description", self.verify_description.clone()),
+            ("quiz_questions", self.quiz_questions.join(" ; ")),
+            ("quiz_answers", self.quiz_answers.join(" ; ")),
+            ("lockdown_channels", channels(&self.lockdown_channels)),
+            ("lockdown_message", self.lockdown_message.clone()),
+        ]
+    }
 }

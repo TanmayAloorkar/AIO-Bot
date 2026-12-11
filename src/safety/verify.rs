@@ -178,21 +178,21 @@ pub async fn set_method_core(inv: &Invoker<'_>, mode: &str) -> Result<CreateEmbe
         }
     }
     s.verify_mode = mode.into();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(cfg("👋 Verification method saved", &[("Method", mode.into())]))
 }
 
 pub async fn set_review_core(inv: &Invoker<'_>, mode: &str) -> Result<CreateEmbed, Error> {
     let mut s = load(inv).await?;
     s.verify_review = mode.into();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(cfg("👋 Quiz review saved", &[("Answers", mode.into())]))
 }
 
 pub async fn set_channel_core(inv: &Invoker<'_>, channel: ChannelId) -> Result<CreateEmbed, Error> {
     let mut s = load(inv).await?;
     s.verify_channel_id = Some(channel.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let mut lines = vec![("Channel", format!("<#{}>", channel.get()))];
     // Without a quarantine role there is nothing to sync yet.
     if s.quarantine_role_id.is_some() {
@@ -239,7 +239,7 @@ pub async fn set_roles_core(inv: &Invoker<'_>, op: RoleOp) -> Result<CreateEmbed
         RoleOp::Remove(r) => s.verify_roles.retain(|x| *x != r.get() as i64),
         RoleOp::Clear => s.verify_roles.clear(),
     }
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let roles = if s.verify_roles.is_empty() { "none".to_string() } else { s.verify_roles.iter().map(|r| format!("<@&{r}>")).collect::<Vec<_>>().join(" ") };
     Ok(cfg("👋 Verified roles saved", &[("Roles", roles)]))
 }
@@ -291,7 +291,7 @@ async fn save_questions(inv: &Invoker<'_>, parsed: (Vec<String>, Vec<String>)) -
     let mut s = load(inv).await?;
     check_questions(&s.verify_mode, &parsed.0)?;
     (s.quiz_questions, s.quiz_answers) = parsed;
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let list = if s.quiz_questions.is_empty() {
         "none".to_string()
     } else {
@@ -307,7 +307,7 @@ pub async fn set_description_core(inv: &Invoker<'_>, text: String) -> Result<Cre
         return Err(UserError("Description must be 1 to 1000 characters.".into()).into());
     }
     s.verify_description = text.into();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(cfg("👋 Description saved", &[("Text", s.verify_description.clone())]))
 }
 
@@ -323,7 +323,7 @@ pub async fn post_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
         }
     };
     let old = s.verify_message_id.replace(sent.id.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     if let Some(m) = old {
         if let Err(e) = channel.delete_message(inv.ctx, MessageId::new(m as u64)).await {
             tracing::debug!("deleting the old verify message failed: {e}");

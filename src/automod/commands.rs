@@ -133,7 +133,7 @@ async fn guild_rules(inv: &Invoker<'_>) -> Result<Vec<RuleConfig>, Error> {
 }
 
 async fn save(inv: &Invoker<'_>, c: &RuleConfig) -> Result<(), Error> {
-    store::save_rule(&inv.data.db, inv.guild_id.get() as i64, c).await?;
+    store::save_rule(&inv.data.db, inv.guild_id.get() as i64, c, &inv.by()).await?;
     inv.data.automod.invalidate(inv.guild_id.get());
     Ok(())
 }

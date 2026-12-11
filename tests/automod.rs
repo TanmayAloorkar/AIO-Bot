@@ -33,7 +33,7 @@ async fn rules_default_off_and_save(pool: PgPool) {
     c.enabled = true;
     c.ignored_roles = vec![9];
     c.ignored_channels = vec![4, 5];
-    save_rule(&pool, 1, &c).await.unwrap();
+    save_rule(&pool, 1, &c, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(get_rules(&pool, 1).await.unwrap().iter().find(|r| r.kind == RuleKind::AllCaps).unwrap(), &c);
     assert!(get_rules(&pool, 2).await.unwrap().iter().all(|r| !r.enabled));
 }

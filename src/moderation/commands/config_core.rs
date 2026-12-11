@@ -62,7 +62,7 @@ pub async fn set_role_list(inv: &Invoker<'_>, which: RoleList, roles: Vec<RoleId
             "🔒 Protected roles saved"
         }
     };
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     Ok(done(Tone::Config, title, &[("Roles", role_mentions(&ids))], None))
 }
 
@@ -79,14 +79,14 @@ pub async fn set_log_channel(inv: &Invoker<'_>, cat: Option<LogCategory>, channe
                 return Err(UserError("I can't post in that channel — check my permissions there.".into()).into());
             }
             for c in cats {
-                logging::set_channel(db, gid(inv), c, ch.get() as i64).await?;
+                logging::set_channel(db, gid(inv), c, ch.get() as i64, &inv.by()).await?;
             }
             Ok(done(Tone::Config, "📋 Log channel saved", &[("Category", name.into()), ("Channel", format!("<#{ch}>"))], None))
         }
         None => {
             let mut was = false;
             for c in cats {
-                was |= logging::clear(db, gid(inv), c).await?;
+                was |= logging::clear(db, gid(inv), c, &inv.by()).await?;
             }
             let state = if was { "disabled" } else { "was not enabled" };
             Ok(done(Tone::Config, "📋 Log channel", &[("Category", name.into()), ("Status", state.into())], None))
@@ -106,11 +106,11 @@ pub async fn set_dm_template(inv: &Invoker<'_>, kind: CaseKind, text: Option<Str
             if t.chars().count() > 1500 {
                 return Err(UserError("Template must be 1500 characters or fewer.".into()).into());
             }
-            templates::set(db, gid(inv), kind, &t).await?;
+            templates::set(db, gid(inv), kind, &t, &inv.by()).await?;
             "saved"
         }
         None => {
-            templates::reset(db, gid(inv), kind).await?;
+            templates::reset(db, gid(inv), kind, &inv.by()).await?;
             "reset to default"
         }
     };
@@ -121,20 +121,20 @@ pub async fn set_dm_showmod(inv: &Invoker<'_>, show: bool) -> Result<CreateEmbed
     require_manage_server(inv).await?;
     let mut s = load(inv).await?;
     s.dm_show_moderator = show;
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     Ok(done(Tone::Config, "✉️ Moderator name in DMs", &[("Now", on_off(show).into())], None))
 }
 
 pub async fn ladder_add(inv: &Invoker<'_>, rule: LadderRule) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
     ladder::validate_rule(&rule)?;
-    ladder::set_rule(&inv.data.db, gid(inv), &rule).await?;
+    ladder::set_rule(&inv.data.db, gid(inv), &rule, &inv.by()).await?;
     Ok(done(Tone::Config, "📈 Ladder rule saved", &[("At", format!("{} warnings", rule.warn_count)), ("Action", describe_rule(&rule))], None))
 }
 
 pub async fn ladder_remove(inv: &Invoker<'_>, warns: i32) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
-    let state = if ladder::remove_rule(&inv.data.db, gid(inv), warns).await? { "removed" } else { "no rule there" };
+    let state = if ladder::remove_rule(&inv.data.db, gid(inv), warns, &inv.by()).await? { "removed" } else { "no rule there" };
     Ok(done(Tone::Config, "📈 Ladder rule", &[("At", format!("{warns} warnings")), ("Status", state.into())], None))
 }
 
@@ -149,7 +149,7 @@ pub async fn set_decay(inv: &Invoker<'_>, days: Option<i32>) -> Result<CreateEmb
     if let Some(d) = days {
         s.warn_decay_days = d;
     }
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     let now = if s.warn_decay_enabled { format!("warnings expire after {} days", s.warn_decay_days) } else { "off".into() };
     Ok(done(Tone::Config, "⏱️ Warn decay", &[("Now", now)], None))
 }
@@ -158,7 +158,7 @@ pub async fn set_nick_filter(inv: &Invoker<'_>, on: bool) -> Result<CreateEmbed,
     require_manage_server(inv).await?;
     let mut s = load(inv).await?;
     s.nick_filter_enabled = on;
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     Ok(done(Tone::Config, "🚫 Name filter", &[("Now", on_off(on).into())], None))
 }
 
@@ -168,7 +168,7 @@ pub async fn set_nick_words(inv: &Invoker<'_>, words: Vec<String>) -> Result<Cre
     let mut s = load(inv).await?;
     validate_filter_config(&s.nick_fallback, &words, &s.hoist_chars)?;
     s.filtered_words = words;
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     let now = if s.filtered_words.is_empty() { "none".into() } else { s.filtered_words.join(", ") };
     Ok(done(Tone::Config, "🚫 Filtered words saved", &[("Words", now)], None))
 }
@@ -178,7 +178,7 @@ pub async fn set_hoist(inv: &Invoker<'_>, chars: String) -> Result<CreateEmbed, 
     let mut s = load(inv).await?;
     validate_filter_config(&s.nick_fallback, &s.filtered_words, &chars)?;
     s.hoist_chars = chars;
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     Ok(done(Tone::Config, "🚫 Hoisting characters saved", &[("Characters", s.hoist_chars)], None))
 }
 
@@ -190,7 +190,7 @@ pub async fn set_fallback(inv: &Invoker<'_>, name: String) -> Result<CreateEmbed
     let mut s = load(inv).await?;
     validate_filter_config(&name, &s.filtered_words, &s.hoist_chars)?;
     s.nick_fallback = name;
-    settings::save(&inv.data.db, &s).await?;
+    settings::save(&inv.data.db, &s, &inv.by()).await?;
     Ok(done(Tone::Config, "🚫 Fallback nickname saved", &[("Name", s.nick_fallback)], None))
 }
 

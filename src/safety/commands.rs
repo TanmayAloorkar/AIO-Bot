@@ -21,7 +21,7 @@ pub async fn set_role_core(inv: &Invoker<'_>, role: RoleId) -> Result<CreateEmbe
     }
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.quarantine_role_id = Some(role.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let (updated, failed) = setup_sync_counts(inv).await?;
     let mut lines = vec![("Role", format!("<@&{}>", role.get()))];
     lines.extend(sync_lines(updated, failed));
@@ -32,7 +32,7 @@ pub async fn set_review_channel_core(inv: &Invoker<'_>, channel: ChannelId) -> R
     require_manage_server(inv).await?;
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.review_channel_id = Some(channel.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let mut lines = vec![("Channel", format!("<#{}>", channel.get()))];
     // Without a role there is nothing to sync yet.
     if s.quarantine_role_id.is_some() {
@@ -46,7 +46,7 @@ pub async fn set_deny_core(inv: &Invoker<'_>, ban: bool) -> Result<CreateEmbed, 
     require_manage_server(inv).await?;
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.deny_action = if ban { "ban" } else { "kick" }.into();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(reply::done(Tone::Config, "🚧 Deny action saved", &[("Deny", s.deny_action.clone())], None))
 }
 

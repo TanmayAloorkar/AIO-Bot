@@ -333,7 +333,7 @@ pub async fn set_channel_core(inv: &Invoker<'_>, channel: ChannelId, add: bool) 
     } else if !add {
         s.lockdown_channels.retain(|c| *c != id);
     }
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let title = if add { "🔒 Lockdown channel added" } else { "🔒 Lockdown channel removed" };
     let lines = [("Channel", format!("<#{channel}>")), ("Lockdown channels", s.lockdown_channels.len().to_string())];
     Ok(reply::done(Tone::Config, title, &lines, None))
@@ -347,7 +347,7 @@ pub async fn set_channels_core(inv: &Invoker<'_>, channels: &[ChannelId]) -> Res
     }
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.lockdown_channels = channels.iter().map(|c| c.get() as i64).collect();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(reply::done(Tone::Config, "🔒 Lockdown channels saved", &[("Lockdown channels", channel_summary(channels))], None))
 }
 
@@ -367,7 +367,7 @@ pub async fn set_message_core(inv: &Invoker<'_>, text: String) -> Result<CreateE
     }
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.lockdown_message = text.into();
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     Ok(reply::done(Tone::Config, "🔒 Lockdown message saved", &[("Text", s.lockdown_message.clone())], None))
 }
 

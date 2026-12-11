@@ -26,11 +26,14 @@ pub async fn get_rules(db: &PgPool, guild: i64) -> Result<Vec<RuleConfig>, sqlx:
     Ok(RuleKind::ALL.iter().map(|k| saved.iter().find(|c| c.kind == *k).cloned().unwrap_or_else(|| k.defaults())).collect())
 }
 
-pub async fn save_rule(db: &PgPool, guild: i64, c: &RuleConfig) -> Result<(), sqlx::Error> {
+pub async fn save_rule(db: &PgPool, guild: i64, c: &RuleConfig, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    // The stored rule (or its defaults) is the "before" for the change log.
+    let old = get_rules(db, guild).await?.into_iter().find(|r| r.kind == c.kind).unwrap_or_else(|| c.kind.defaults());
+    let mut tx = db.begin().await?;
     sqlx::query(
         "INSERT INTO automod_rules (guild_id, kind, enabled, action, timeout_secs, threshold, window_secs, percent, extra, ignored_roles, ignored_channels) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (guild_id, kind) DO UPDATE SET enabled=$3, action=$4, timeout_secs=$5, \
-         threshold=$6, window_secs=$7, percent=$8, extra=$9, ignored_roles=$10, ignored_channels=$11",
+         threshold=$6, window_secs=$7, percent=$8, extra=$9, ignored_roles=$10, ignored_channels=$11, updated_at=now()",
     )
     .bind(guild)
     .bind(c.kind.as_str())
@@ -43,9 +46,11 @@ pub async fn save_rule(db: &PgPool, guild: i64, c: &RuleConfig) -> Result<(), sq
     .bind(c.extra)
     .bind(&c.ignored_roles)
     .bind(&c.ignored_channels)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    let area = format!("AutoMod // {}", c.kind.as_str());
+    crate::changes::record(&mut tx, guild, by, &area, &crate::changes::diff(&old, c)).await?;
+    tx.commit().await
 }
 
 pub async fn list_words(db: &PgPool, guild: i64) -> Result<Vec<WordEntry>, sqlx::Error> {

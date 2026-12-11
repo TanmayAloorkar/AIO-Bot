@@ -384,7 +384,7 @@ pub async fn panel(ctx: Context<'_>, #[channel_types("Text", "News")] channel: G
     };
     s.panel_channel_id = Some(channel.id.get() as i64);
     s.panel_message_id = Some(msg.id.get() as i64);
-    settings::save(db, &s).await?;
+    settings::save(db, &s, &Invoker::from_poise(ctx)?.by()).await?;
     // Best effort: a stale or undeletable old panel must never block posting a new one.
     if let Some((c, m)) = old {
         if let Err(e) = serenity::ChannelId::new(c as u64).delete_message(ctx, MessageId::new(m as u64)).await {

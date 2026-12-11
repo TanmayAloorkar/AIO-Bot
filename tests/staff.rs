@@ -19,7 +19,7 @@ async fn settings_defaults_and_save(pool: PgPool) {
     c.modmail_channel = Some(5);
     c.modmail_roles = vec![7, 8];
     c.standby_commands = vec!["warn".into()];
-    save_settings(&pool, &c).await.unwrap();
+    save_settings(&pool, &c, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(get_settings(&pool, 1).await.unwrap(), c);
     assert!(!get_settings(&pool, 2).await.unwrap().modmail_enabled);
 }
@@ -375,7 +375,7 @@ async fn status_roundtrip_and_due_offline(pool: PgPool) {
 async fn board_message_and_presence_ok_setters(pool: PgPool) {
     let mut s = get_settings(&pool, 1).await.unwrap();
     s.modmail_channel = Some(9);
-    save_settings(&pool, &s).await.unwrap();
+    save_settings(&pool, &s, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     set_board_message(&pool, 1, Some(55)).await.unwrap();
     set_presence_ok(&pool, 1, false).await.unwrap();
     let got = get_settings(&pool, 1).await.unwrap();
@@ -420,7 +420,7 @@ async fn save_settings_keeps_board_and_presence(pool: PgPool) {
     set_presence_ok(&pool, 1, false).await.unwrap();
     let mut c = stale.clone();
     c.modmail_channel = Some(5);
-    save_settings(&pool, &c).await.unwrap();
+    save_settings(&pool, &c, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     let now = get_settings(&pool, 1).await.unwrap();
     assert_eq!((now.modmail_channel, now.board_message, now.presence_ok), (Some(5), Some(42), false));
 }
