@@ -286,6 +286,7 @@ async fn post_card(ctx: &serenity::Context, data: &Data, t: &Ticket, c: &Case, n
     }
     let sent = ChannelId::new(channel as u64).send_message(&ctx.http, m).await?;
     store::set_card(&data.db, t.guild_id, t.number, channel, sent.id.get() as i64).await?;
+    status::refresh_board(ctx, data, GuildId::new(t.guild_id as u64)).await;
     Ok(())
 }
 
@@ -387,6 +388,7 @@ async fn finish(
     dm: CreateEmbed,
 ) -> Result<CreateEmbed, Error> {
     let t = store::close(&data.db, t.guild_id, t.number, by.get() as i64, status, Utc::now()).await?.ok_or_else(|| ue(DECIDED))?;
+    status::refresh_board(ctx, data, data.home_guild).await;
     // Decided now: every later step is logged, not fatal.
     let notified = match UserId::new(t.member_id as u64).direct_message(ctx, CreateMessage::new().embed(dm)).await {
         Ok(_) => true,

@@ -39,7 +39,7 @@ impl std::error::Error for UserError {}
 pub fn all_commands() -> Vec<poise::Command<Data, Error>> {
     {
         use moderation::commands::{cases, punish::*};
-        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), staff::commands::reply_cmd(), staff::commands::anon_reply(), staff::commands::modmail(), staff::commands::snippet(), staff::commands::standby(), healthcheck()]
+        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), staff::commands::reply_cmd(), staff::commands::anon_reply(), staff::commands::modmail(), staff::commands::snippet(), staff::commands::standby(), staff::commands::status(), staff::commands::handoff(), healthcheck()]
     }
 }
 
@@ -88,6 +88,11 @@ mod tests {
         let standby = all.iter().find(|c| c.name == "standby").unwrap();
         let subs: Vec<&str> = standby.subcommands.iter().map(|c| &*c.name).collect();
         assert_eq!(subs, ["on", "off", "unblock"]);
+        for (n, want) in [("status", ["available", "busy", "unavailable"]), ("handoff", ["add", "resolve", "list"])] {
+            let c = all.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("{n}"));
+            let subs: Vec<&str> = c.subcommands.iter().map(|c| &*c.name).collect();
+            assert_eq!(subs, want, "{n}");
+        }
     }
 
     #[test]

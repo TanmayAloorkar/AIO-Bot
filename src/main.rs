@@ -42,6 +42,57 @@ async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     }
 }
 
+/// Builds the client; called again without `GUILD_PRESENCES` when Discord refuses that intent.
+async fn build_client(token: &str, pool: sqlx::PgPool, guild_id: u64, intents: serenity::GatewayIntents) -> serenity::Client {
+    let presences = intents.contains(serenity::GatewayIntents::GUILD_PRESENCES);
+    let framework = poise::Framework::builder()
+        .options(poise::FrameworkOptions {
+            commands: all_commands(),
+            // poise 0.7 passes (framework, event); unpack to the 4-arg handler signature.
+            event_handler: |framework, event| {
+                Box::pin(events::event_handler(
+                    framework.serenity_context,
+                    event,
+                    framework,
+                    framework.user_data,
+                ))
+            },
+            on_error: |error| Box::pin(on_error(error)),
+            ..Default::default()
+        })
+        .setup(move |ctx, _ready, framework| {
+            Box::pin(async move {
+                poise::builtins::register_in_guild(
+                    ctx,
+                    &framework.options().commands,
+                    serenity::GuildId::new(guild_id),
+                )
+                .await?;
+                // Connected with the Presence Intent: auto-unavailable works (spec §13).
+                if presences {
+                    aio_bot::staff::store::set_presence_ok(&pool, guild_id as i64, true).await?;
+                }
+                let data = Data {
+                    db: pool,
+                    home_guild: serenity::GuildId::new(guild_id),
+                    msg_cache: std::sync::Arc::new(aio_bot::logging::cache::MessageCache::new(10_000, std::time::Duration::from_secs(24 * 3600))),
+                    automod: std::sync::Arc::new(aio_bot::automod::engine::AutoMod::new()),
+                    protection: std::sync::Arc::new(aio_bot::protection::Runtime::new()),
+                    staff: std::sync::Arc::new(aio_bot::staff::Runtime::new()),
+                };
+                tokio::spawn(aio_bot::scheduler::run(ctx.clone(), data.clone()));
+                tokio::spawn(aio_bot::automod::scam::run(data.clone()));
+                Ok(data)
+            })
+        })
+        .build();
+
+    serenity::ClientBuilder::new(token, intents)
+        .framework(framework)
+        .await
+        .expect("failed to build the Discord client")
+}
+
 #[tokio::main]
 async fn main() {
     let _ = dotenvy::dotenv();
@@ -69,44 +120,6 @@ async fn main() {
         .await
         .expect("failed to run migrations");
 
-    let framework = poise::Framework::builder()
-        .options(poise::FrameworkOptions {
-            commands: all_commands(),
-            // poise 0.7 passes (framework, event); unpack to the 4-arg handler signature.
-            event_handler: |framework, event| {
-                Box::pin(events::event_handler(
-                    framework.serenity_context,
-                    event,
-                    framework,
-                    framework.user_data,
-                ))
-            },
-            on_error: |error| Box::pin(on_error(error)),
-            ..Default::default()
-        })
-        .setup(move |ctx, _ready, framework| {
-            Box::pin(async move {
-                poise::builtins::register_in_guild(
-                    ctx,
-                    &framework.options().commands,
-                    serenity::GuildId::new(guild_id),
-                )
-                .await?;
-                let data = Data {
-                    db: pool,
-                    home_guild: serenity::GuildId::new(guild_id),
-                    msg_cache: std::sync::Arc::new(aio_bot::logging::cache::MessageCache::new(10_000, std::time::Duration::from_secs(24 * 3600))),
-                    automod: std::sync::Arc::new(aio_bot::automod::engine::AutoMod::new()),
-                    protection: std::sync::Arc::new(aio_bot::protection::Runtime::new()),
-                    staff: std::sync::Arc::new(aio_bot::staff::Runtime::new()),
-                };
-                tokio::spawn(aio_bot::scheduler::run(ctx.clone(), data.clone()));
-                tokio::spawn(aio_bot::automod::scam::run(data.clone()));
-                Ok(data)
-            })
-        })
-        .build();
-
     let intents = serenity::GatewayIntents::GUILDS
         | serenity::GatewayIntents::GUILD_MEMBERS
         | serenity::GatewayIntents::GUILD_MESSAGES
@@ -114,13 +127,21 @@ async fn main() {
         | serenity::GatewayIntents::MESSAGE_CONTENT
         | serenity::GatewayIntents::GUILD_MODERATION
         | serenity::GatewayIntents::GUILD_VOICE_STATES
-        | serenity::GatewayIntents::GUILD_INVITES;
+        | serenity::GatewayIntents::GUILD_INVITES
+        | serenity::GatewayIntents::GUILD_PRESENCES;
 
-    let mut client = serenity::ClientBuilder::new(&token, intents)
-        .framework(framework)
-        .await
-        .expect("failed to build the Discord client");
-    if let Err(e) = client.start().await {
+    let mut client = build_client(&token, pool.clone(), guild_id, intents).await;
+    let mut res = client.start().await;
+    // 4014: the Presence Intent is off in the developer portal. Run without it; auto-unavailable is off.
+    if let Err(serenity::Error::Gateway(serenity::GatewayError::DisallowedGatewayIntents)) = res {
+        tracing::warn!("Presence Intent is not enabled in the Discord developer portal: reconnecting without it, auto-unavailable is off");
+        if let Err(e) = aio_bot::staff::store::set_presence_ok(&pool, guild_id as i64, false).await {
+            tracing::error!("recording presence_ok=false failed: {e}");
+        }
+        client = build_client(&token, pool, guild_id, intents - serenity::GatewayIntents::GUILD_PRESENCES).await;
+        res = client.start().await;
+    }
+    if let Err(e) = res {
         tracing::error!("client stopped: {e}");
         std::process::exit(1);
     }

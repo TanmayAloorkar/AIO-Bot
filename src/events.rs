@@ -31,8 +31,10 @@ pub async fn event_handler(
             audit::on_join(ctx, data, new_member).await
         }
         serenity::FullEvent::GuildCreate { guild, .. } if guild.id == data.home_guild => {
-            data.protection.invites.load(ctx, guild.id).await
+            data.protection.invites.load(ctx, guild.id).await;
+            crate::staff::status::on_guild_create(data, guild).await
         }
+        serenity::FullEvent::PresenceUpdate { new_data } => crate::staff::status::on_presence(data, new_data).await,
         serenity::FullEvent::InviteCreate { data: ev } => invites::on_invite_create(data, ev),
         serenity::FullEvent::InviteDelete { data: ev } => invites::on_invite_delete(data, ev),
         serenity::FullEvent::GuildBanAddition { guild_id, banned_user } => {

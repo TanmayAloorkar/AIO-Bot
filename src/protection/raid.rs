@@ -11,11 +11,11 @@ use crate::panel::id::{PanelId, ProtId};
 use crate::reply::{self, Tone};
 use crate::safety::quarantine::{self, QuarantineReason};
 use crate::safety::{lockdown, store as safety_store};
-use crate::{settings, Data, Error, UserError};
+use crate::{Data, Error, UserError};
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{
-    self as serenity, ButtonStyle, ChannelId, CreateActionRow, CreateAllowedMentions, CreateButton, CreateEmbed, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
-    CreateSelectMenuOption, EditMessage, GuildId, Member, MessageId, RoleId, UserId,
+    self as serenity, ButtonStyle, ChannelId, CreateActionRow, CreateButton, CreateEmbed, CreateMessage, CreateSelectMenu, CreateSelectMenuKind,
+    CreateSelectMenuOption, EditMessage, GuildId, Member, MessageId, UserId,
 };
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -219,13 +219,10 @@ pub async fn start(ctx: &serenity::Context, data: &Data, guild: GuildId, by: Act
     let embed = alert_embed(&title, 0, 0, &done, Some((ends, s.raid_end_mins)));
     let mut msg = CreateMessage::new().embed(embed).components(alert_buttons(raid.id));
     if s.raid_responses.iter().any(|r| r == "alert") {
-        let roles = settings::get_or_create(&data.db, gid).await.map(|g| g.mod_roles).unwrap_or_else(|e| {
-            tracing::warn!("raid alert: mod roles for {guild} failed: {e}");
-            vec![]
-        });
-        if !roles.is_empty() {
-            let content: Vec<String> = roles.iter().map(|r| format!("<@&{r}>")).collect();
-            msg = msg.content(content.join(" ")).allowed_mentions(CreateAllowedMentions::new().roles(roles.iter().map(|r| RoleId::new(*r as u64))));
+        // Available staff, or the mod roles when none is available (spec 1c §7.3).
+        let (content, mentions) = crate::staff::status::ping(ctx, data, guild, crate::staff::logic::Audience::Staff).await;
+        if !content.is_empty() {
+            msg = msg.content(content).allowed_mentions(mentions);
         }
     }
     if let Some(m) = send_log_message(&ctx.http, &data.db, guild, LogCategory::ModActions, msg).await {

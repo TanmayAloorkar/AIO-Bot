@@ -659,3 +659,105 @@ pub async fn pending_appeal(db: &PgPool, gid: i64, case: i32) -> sqlx::Result<Op
 pub async fn available_staff(db: &PgPool, gid: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar("SELECT user_id FROM staff_status WHERE guild_id=$1 AND status='available'").bind(gid).fetch_all(db).await
 }
+
+/// Board and presence fields are written only here, never through `save_settings` from a possibly stale struct.
+pub async fn set_board_message(db: &PgPool, gid: i64, message: Option<i64>) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO staff_settings (guild_id, board_message) VALUES ($1,$2) ON CONFLICT (guild_id) DO UPDATE SET board_message=$2").bind(gid).bind(message).execute(db).await?;
+    Ok(())
+}
+
+pub async fn set_presence_ok(db: &PgPool, gid: i64, ok: bool) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO staff_settings (guild_id, presence_ok) VALUES ($1,$2) ON CONFLICT (guild_id) DO UPDATE SET presence_ok=$2").bind(gid).bind(ok).execute(db).await?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct StatusRow {
+    pub user_id: i64,
+    /// `available`, `busy` or `unavailable`.
+    pub status: String,
+    pub note: Option<String>,
+    pub offline_since: Option<DateTime<Utc>>,
+}
+
+/// Sets a member's status and note; clears their offline time.
+pub async fn set_status(db: &PgPool, gid: i64, user: i64, status: &str, note: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO staff_status (guild_id, user_id, status, note) VALUES ($1,$2,$3,$4) \
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET status=$3, note=$4, offline_since=NULL, updated_at=now()",
+    )
+    .bind(gid)
+    .bind(user)
+    .bind(status)
+    .bind(note)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Every member with a status, oldest change first.
+pub async fn statuses(db: &PgPool, gid: i64) -> sqlx::Result<Vec<StatusRow>> {
+    sqlx::query_as("SELECT user_id, status, note, offline_since FROM staff_status WHERE guild_id=$1 ORDER BY updated_at, user_id").bind(gid).fetch_all(db).await
+}
+
+/// Available members only: `Some` records when they went offline (the first time is kept), `None` clears it.
+pub async fn set_offline_since(db: &PgPool, gid: i64, user: i64, since: Option<DateTime<Utc>>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE staff_status SET offline_since = CASE WHEN $3::timestamptz IS NULL THEN NULL ELSE COALESCE(offline_since, $3) END WHERE guild_id=$1 AND user_id=$2 AND status='available'")
+        .bind(gid)
+        .bind(user)
+        .bind(since)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Available members offline since `before` or earlier become unavailable with no note, in one step. Returns (guild, user).
+pub async fn expire_offline(db: &PgPool, before: DateTime<Utc>) -> sqlx::Result<Vec<(i64, i64)>> {
+    sqlx::query_as(
+        "UPDATE staff_status SET status='unavailable', note=NULL, offline_since=NULL, updated_at=now() \
+         WHERE status='available' AND offline_since <= $1 RETURNING guild_id, user_id",
+    )
+    .bind(before)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct HandoffNote {
+    pub id: i32,
+    pub text: String,
+    pub author_id: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Adds a note; ids count up per guild from 1. Returns the id.
+pub async fn handoff_add(db: &PgPool, gid: i64, author: i64, text: &str) -> sqlx::Result<i32> {
+    let mut tx = db.begin().await?;
+    let id: i32 = sqlx::query_scalar(
+        "INSERT INTO handoff_counters (guild_id, next) VALUES ($1, 2) ON CONFLICT (guild_id) DO UPDATE SET next = handoff_counters.next + 1 RETURNING next - 1",
+    )
+    .bind(gid)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO handoff_notes (guild_id, id, text, author_id) VALUES ($1,$2,$3,$4)").bind(gid).bind(id).bind(text).bind(author).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// True when an open note was resolved now.
+pub async fn handoff_resolve(db: &PgPool, gid: i64, id: i32, by: i64, now: DateTime<Utc>) -> sqlx::Result<bool> {
+    Ok(sqlx::query("UPDATE handoff_notes SET resolved_by=$3, resolved_at=$4 WHERE guild_id=$1 AND id=$2 AND resolved_at IS NULL")
+        .bind(gid)
+        .bind(id)
+        .bind(by)
+        .bind(now)
+        .execute(db)
+        .await?
+        .rows_affected()
+        > 0)
+}
+
+/// Open notes, newest first.
+pub async fn handoff_open(db: &PgPool, gid: i64) -> sqlx::Result<Vec<HandoffNote>> {
+    sqlx::query_as("SELECT id, text, author_id, created_at FROM handoff_notes WHERE guild_id=$1 AND resolved_at IS NULL ORDER BY id DESC").bind(gid).fetch_all(db).await
+}

@@ -198,17 +198,39 @@ fn ago(from: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+// Caps keep the description under Discord's 4096 characters at worst case (test `board_render_caps_large_data`).
+const BOARD_MEMBERS: usize = 8;
+const BOARD_STANDBY: usize = 5;
+const BOARD_NOTE_CHARS: usize = 100;
+const BOARD_REASON_CHARS: usize = 50;
+
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+}
+
+/// The first `max` lines, then "...and N more" for the rest of `total`.
+fn capped(mut lines: Vec<String>, max: usize, total: usize, sep: &str) -> String {
+    lines.truncate(max);
+    let hidden = total.saturating_sub(lines.len());
+    if hidden > 0 {
+        lines.push(format!("...and {hidden} more"));
+    }
+    lines.join(sep)
+}
+
 fn members(list: &[(i64, Option<String>)]) -> String {
     if list.is_empty() {
         return "none".into();
     }
-    list.iter()
+    let lines = list
+        .iter()
+        .take(BOARD_MEMBERS)
         .map(|(u, n)| match n {
             Some(n) => format!("<@{u}> \"{n}\""),
             None => format!("<@{u}>"),
         })
-        .collect::<Vec<_>>()
-        .join(" · ")
+        .collect();
+    capped(lines, BOARD_MEMBERS, list.len(), " · ")
 }
 
 pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
@@ -223,14 +245,16 @@ pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
     let standby = if d.standby.is_empty() {
         "none".into()
     } else {
-        d.standby
+        let lines = d
+            .standby
             .iter()
+            .take(BOARD_STANDBY)
             .map(|(u, ends, why)| {
-                let why = why.as_ref().map(|w| format!(" · \"{w}\"")).unwrap_or_default();
+                let why = why.as_ref().map(|w| format!(" · \"{}\"", cut(w, BOARD_REASON_CHARS))).unwrap_or_default();
                 format!("<@{u}> · ends <t:{}:R>{why}", ends.timestamp())
             })
-            .collect::<Vec<_>>()
-            .join("
+            .collect();
+        capped(lines, BOARD_STANDBY, d.standby.len(), "
 ")
     };
     s.push(format!("**⏱️ On Standby**
@@ -244,17 +268,8 @@ pub fn render_board(d: &BoardData, now: DateTime<Utc>) -> (String, String) {
     let notes = if d.notes.is_empty() {
         "none".into()
     } else {
-        let mut lines: Vec<String> = d
-            .notes
-            .iter()
-            .take(BOARD_NOTES)
-            .map(|(id, text, by, at)| format!("**#{id}** {text} (<@{by}>, {})", ago(*at, now)))
-            .collect();
-        let hidden = d.notes_total.saturating_sub(lines.len());
-        if hidden > 0 {
-            lines.push(format!("...and {hidden} more"));
-        }
-        lines.join("
+        let lines = d.notes.iter().take(BOARD_NOTES).map(|(id, text, by, at)| format!("**#{id}** {} (<@{by}>, {})", cut(text, BOARD_NOTE_CHARS), ago(*at, now))).collect();
+        capped(lines, BOARD_NOTES, d.notes_total, "
 ")
     };
     s.push(format!("**📝 Handoff notes ({} open)**
@@ -476,6 +491,28 @@ mod tests {
         assert!(!desc.contains("note2") && !desc.contains("note1"));
         assert!(desc.contains("...and 2 more"));
         assert!(desc.contains("(https://discord.com/channels/1/2/3)"));
+    }
+
+    #[test]
+    fn board_render_caps_large_data() {
+        let n = now();
+        let m = |i: i64| (i64::MAX - i, Some("x".repeat(NOTE_MAX)));
+        let d = BoardData {
+            available: (0..40).map(m).collect(),
+            busy: (0..40).map(m).collect(),
+            unavailable: (0..40).map(m).collect(),
+            standby: (0..20).map(|i| (i64::MAX - i, n + Duration::minutes(i), Some("r".repeat(500)))).collect(),
+            waiting_tickets: 999,
+            waiting_appeals: 999,
+            oldest: Some((format!("https://discord.com/channels/{0}/{0}/{0}", i64::MAX), n - Duration::days(99))),
+            notes: (0..30).map(|i| (i32::MAX as i64 - i, "n".repeat(HANDOFF_MAX), i64::MAX, n - Duration::days(99))).collect(),
+            notes_total: 30,
+        };
+        let (_, desc) = render_board(&d, n);
+        assert!(desc.chars().count() <= 4096, "{}", desc.chars().count());
+        assert!(desc.contains("...and 32 more"));
+        assert!(desc.contains("...and 15 more"));
+        assert!(desc.ends_with(&format!("Updated <t:{}:R>", n.timestamp())));
     }
 
     #[test]

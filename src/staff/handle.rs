@@ -1,6 +1,7 @@
 //! Router for `st:` buttons, selects and pop-ups, from the home guild or DMs.
 use super::ids::{BarBtn, StaffId};
-use super::{appeals, modmail, standby, store};
+use super::{appeals, modmail, standby, status, store};
+use crate::invoker::Invoker;
 use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{refused, BAR};
 use crate::{Data, Error, UserError};
@@ -141,6 +142,20 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             Err(e) => refuse(ctx, ci, id, e).await,
         },
         StaffId::StandbyEnd(_) | StaffId::StandbyBlock(_) | StaffId::StandbyExtend(_) => standby::on_button(ctx, data, ci, id).await,
+        StaffId::Status(k) => {
+            ci.create_response(&ctx.http, CreateInteractionResponse::Modal(status::status_modal(k))).await?;
+            Ok(())
+        }
+        StaffId::HandoffAdd => {
+            ci.create_response(&ctx.http, CreateInteractionResponse::Modal(status::handoff_modal())).await?;
+            Ok(())
+        }
+        StaffId::HandoffResolvePick => {
+            let ComponentInteractionDataKind::StringSelect { values } = &ci.data.kind else { return say(ctx, ci, STALE).await };
+            let Some(n) = values.first().and_then(|v| v.parse::<i32>().ok()) else { return say(ctx, ci, STALE).await };
+            let inv = Invoker::from_interaction(ctx, data, data.home_guild, &ci.user);
+            deferred(ctx, ci, id, false, status::handoff_resolve(&inv, n)).await
+        }
         _ => say(ctx, ci, STALE).await,
     }
 }
@@ -164,7 +179,7 @@ async fn pick_snippet(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
 }
 
 async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -> Result<(), Error> {
-    let Some(id @ (StaffId::ReplyModal(..) | StaffId::AppealModal(_) | StaffId::DenyModal(_))) = StaffId::decode(&mi.data.custom_id) else {
+    let Some(id @ (StaffId::ReplyModal(..) | StaffId::AppealModal(_) | StaffId::DenyModal(_) | StaffId::StatusModal(_) | StaffId::HandoffModal)) = StaffId::decode(&mi.data.custom_id) else {
         mi.create_response(&ctx.http, CreateInteractionResponse::Message(msg(refused(STALE, false), vec![]).ephemeral(true))).await?;
         return Ok(());
     };
@@ -173,6 +188,8 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
     let res = match id {
         StaffId::AppealModal(c) => appeals::submit(ctx, data, mi, c).await,
         StaffId::DenyModal(n) => appeals::deny(ctx, data, mi.user.id, n, Some(first())).await,
+        StaffId::StatusModal(k) => status::set(&Invoker::from_interaction(ctx, data, data.home_guild, &mi.user), k, Some(&first())).await,
+        StaffId::HandoffModal => status::handoff_add(&Invoker::from_interaction(ctx, data, data.home_guild, &mi.user), &first()).await,
         StaffId::ReplyModal(n, anon) => {
             async {
                 let t = ticket(data, mi.guild_id, n).await?;

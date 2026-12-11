@@ -340,3 +340,72 @@ async fn standby_sweep_finds_overdue_and_extend_swaps_jobs(pool: PgPool) {
     assert_eq!(jobs.iter().filter(|j| j.kind == JobKind::StandbyEnd && j.target_id == past.id).count(), 1);
     assert_eq!(jobs.iter().filter(|j| j.kind == JobKind::StandbyWarn && j.target_id == past.id).count(), 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn status_roundtrip_and_due_offline(pool: PgPool) {
+    let t0 = Utc::now().trunc_subsecs(0) - Duration::minutes(20);
+    set_status(&pool, 1, 10, "available", Some("hi")).await.unwrap();
+    set_status(&pool, 1, 11, "busy", None).await.unwrap();
+    set_status(&pool, 2, 10, "available", None).await.unwrap();
+    let s = statuses(&pool, 1).await.unwrap();
+    assert_eq!(s.iter().map(|r| (r.user_id, r.status.as_str(), r.note.as_deref())).collect::<Vec<_>>(), [(10, "available", Some("hi")), (11, "busy", None)]);
+    // Only available members track offline time; the first offline time is kept.
+    set_offline_since(&pool, 1, 10, Some(t0)).await.unwrap();
+    set_offline_since(&pool, 1, 10, Some(t0 + Duration::minutes(5))).await.unwrap();
+    set_offline_since(&pool, 1, 11, Some(t0)).await.unwrap();
+    let s = statuses(&pool, 1).await.unwrap();
+    assert_eq!((s[0].offline_since, s[1].offline_since), (Some(t0), None));
+    assert!(expire_offline(&pool, t0 - Duration::seconds(1)).await.unwrap().is_empty());
+    assert_eq!(expire_offline(&pool, t0 + Duration::seconds(1)).await.unwrap(), [(1, 10)]);
+    let s = statuses(&pool, 1).await.unwrap().into_iter().find(|r| r.user_id == 10).unwrap();
+    assert_eq!((s.status.as_str(), s.note.as_deref(), s.offline_since), ("unavailable", None, None));
+    // Coming back online, or setting a status, clears the offline time.
+    set_offline_since(&pool, 2, 10, Some(t0)).await.unwrap();
+    set_offline_since(&pool, 2, 10, None).await.unwrap();
+    assert!(expire_offline(&pool, Utc::now()).await.unwrap().is_empty());
+    set_offline_since(&pool, 2, 10, Some(t0)).await.unwrap();
+    set_status(&pool, 2, 10, "available", None).await.unwrap();
+    assert!(expire_offline(&pool, Utc::now()).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn board_message_and_presence_ok_setters(pool: PgPool) {
+    let mut s = get_settings(&pool, 1).await.unwrap();
+    s.modmail_channel = Some(9);
+    save_settings(&pool, &s).await.unwrap();
+    set_board_message(&pool, 1, Some(55)).await.unwrap();
+    set_presence_ok(&pool, 1, false).await.unwrap();
+    let got = get_settings(&pool, 1).await.unwrap();
+    assert_eq!((got.board_message, got.presence_ok, got.modmail_channel), (Some(55), false, Some(9)));
+    // A guild with no settings row yet gets one.
+    set_presence_ok(&pool, 2, false).await.unwrap();
+    assert!(!get_settings(&pool, 2).await.unwrap().presence_ok);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn handoff_ids_and_resolve(pool: PgPool) {
+    assert_eq!(handoff_add(&pool, 1, 7, "a").await.unwrap(), 1);
+    assert_eq!(handoff_add(&pool, 1, 7, "b").await.unwrap(), 2);
+    assert_eq!(handoff_add(&pool, 2, 7, "c").await.unwrap(), 1);
+    let open = handoff_open(&pool, 1).await.unwrap();
+    assert_eq!(open.iter().map(|n| (n.id, n.text.as_str(), n.author_id)).collect::<Vec<_>>(), [(2, "b", 7), (1, "a", 7)]);
+    let now = Utc::now();
+    assert!(handoff_resolve(&pool, 1, 1, 8, now).await.unwrap());
+    assert!(!handoff_resolve(&pool, 1, 1, 8, now).await.unwrap());
+    assert!(!handoff_resolve(&pool, 1, 99, 8, now).await.unwrap());
+    assert_eq!(handoff_open(&pool, 1).await.unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(handoff_open(&pool, 2).await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn resolved_notes_purged_after_30d(pool: PgPool) {
+    let now = Utc::now();
+    for t in ["old", "recent", "open"] {
+        handoff_add(&pool, 1, 7, t).await.unwrap();
+    }
+    handoff_resolve(&pool, 1, 1, 8, now - Duration::days(31)).await.unwrap();
+    handoff_resolve(&pool, 1, 2, 8, now - Duration::days(29)).await.unwrap();
+    purge_due(&pool, now).await.unwrap();
+    let left: Vec<i32> = sqlx::query_scalar("SELECT id FROM handoff_notes WHERE guild_id = 1 ORDER BY id").fetch_all(&pool).await.unwrap();
+    assert_eq!(left, [2, 3]);
+}

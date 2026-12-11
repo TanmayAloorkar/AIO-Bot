@@ -22,6 +22,8 @@ use std::sync::Mutex;
 pub struct Runtime {
     /// Sticky-bar debounce generation per ticket channel.
     pub sticky: Mutex<HashMap<u64, u64>>,
+    /// Status board debounce (home guild only).
+    pub board: Mutex<status::BoardState>,
 }
 
 impl Runtime {

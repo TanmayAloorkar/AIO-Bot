@@ -385,6 +385,7 @@ async fn post_card(ctx: &serenity::Context, data: &Data, t: &Ticket, channel: i6
     }
     let sent = ChannelId::new(channel as u64).send_message(&ctx.http, m).await?;
     store::set_card(&data.db, t.guild_id, t.number, channel, sent.id.get() as i64).await?;
+    status::refresh_board(ctx, data, GuildId::new(t.guild_id as u64)).await;
     Ok(())
 }
 
@@ -528,6 +529,7 @@ pub async fn open(ctx: &serenity::Context, data: &Data, ci: &ComponentInteractio
         return Err(ue("That ticket is no longer waiting."));
     }
     let t = Ticket { status: "open".into(), opened_by: Some(ci.user.id.get() as i64), channel_id: Some(ch.id.get() as i64), ..t };
+    status::refresh_board(ctx, data, gid).await;
     // The ticket is open now: channel posts that fail are logged, and the card still moves to "Opened by".
     if let Err(e) = post_channel_start(ctx, data, &t, &member_user, ci.user.id).await {
         tracing::error!("ticket #{} channel setup failed: {e:?}", t.number);
@@ -564,7 +566,7 @@ fn is_unknown_channel(e: &serenity::Error) -> bool {
 }
 
 /// Unknown Message (10008) or 404: the DM message is gone.
-fn is_unknown_message(e: &serenity::Error) -> bool {
+pub(crate) fn is_unknown_message(e: &serenity::Error) -> bool {
     matches!(e, serenity::Error::Http(serenity::HttpError::UnsuccessfulRequest(r)) if r.error.code == 10008 || r.status_code.as_u16() == 404)
 }
 
@@ -722,6 +724,7 @@ pub async fn check_close(ctx: &serenity::Context, data: &Data, user: UserId, num
 pub async fn close(ctx: &serenity::Context, data: &Data, number: i32, by: i64, reason: Option<String>) -> Result<(), Error> {
     let g = data.home_guild.get() as i64;
     let t = store::close(&data.db, g, number, by, TicketStatus::Closed, chrono::Utc::now()).await?.ok_or_else(|| ue("That ticket is already closed."))?;
+    status::refresh_board(ctx, data, data.home_guild).await;
     // The ticket is closed now: every later step is logged, not fatal.
     if let Err(e) = UserId::new(t.member_id as u64).direct_message(ctx, CreateMessage::new().embed(member_closed_dm(reason.as_deref()))).await {
         tracing::warn!("ticket #{number} close DM failed: {e}");

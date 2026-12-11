@@ -1,6 +1,8 @@
-//! `/reply`, `/anon-reply`, `/modmail close|block|unblock|history`, `/snippet add|remove|list`. Each has a `*_core` the panel reuses.
+//! `/reply`, `/anon-reply`, `/modmail close|block|unblock|history`, `/snippet add|remove|list`, `/standby`, `/status`, `/handoff`.
+//! Each has a `*_core` (or flow) the panel reuses.
+use super::ids::StatusKind;
 use super::modmail::{self, NOT_TICKET};
-use super::standby;
+use super::{standby, status};
 use super::store::{self, SnippetFull};
 use crate::invoker::Invoker;
 use crate::moderation::perms::{authorize, authorize_view};
@@ -198,4 +200,85 @@ async fn standby_off(ctx: Context<'_>) -> Result<(), Error> {
 async fn standby_unblock(ctx: Context<'_>, #[description = "Who to unblock"] member: User) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     reply::send(ctx, standby::unblock(&Invoker::from_poise(ctx)?, member.id).await?).await
+}
+
+/// Your staff status, shown on the status board.
+#[poise::command(slash_command, guild_only, subcommands("status_available", "status_busy", "status_unavailable"))]
+pub async fn status(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+async fn status_inner(ctx: Context<'_>, kind: StatusKind, note: Option<String>) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, status::set(&Invoker::from_poise(ctx)?, kind, note.as_deref()).await?).await
+}
+
+/// Mark yourself available (shows the open handoff notes).
+#[poise::command(slash_command, guild_only, rename = "available")]
+async fn status_available(
+    ctx: Context<'_>,
+    #[description = "A short note, like \"till 11pm\""]
+    #[max_length = 60]
+    note: Option<String>,
+) -> Result<(), Error> {
+    status_inner(ctx, StatusKind::Available, note).await
+}
+
+/// Mark yourself busy.
+#[poise::command(slash_command, guild_only, rename = "busy")]
+async fn status_busy(
+    ctx: Context<'_>,
+    #[description = "A short note, like \"in a game\""]
+    #[max_length = 60]
+    note: Option<String>,
+) -> Result<(), Error> {
+    status_inner(ctx, StatusKind::Busy, note).await
+}
+
+/// Mark yourself unavailable.
+#[poise::command(slash_command, guild_only, rename = "unavailable")]
+async fn status_unavailable(
+    ctx: Context<'_>,
+    #[description = "A short note"]
+    #[max_length = 60]
+    note: Option<String>,
+) -> Result<(), Error> {
+    status_inner(ctx, StatusKind::Unavailable, note).await
+}
+
+/// Handoff notes between shifts.
+#[poise::command(slash_command, guild_only, subcommands("handoff_add", "handoff_resolve", "handoff_list"))]
+pub async fn handoff(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Leave a note for the next shift.
+#[poise::command(slash_command, guild_only, rename = "add")]
+async fn handoff_add(
+    ctx: Context<'_>,
+    #[description = "The note"]
+    #[max_length = 500]
+    note: String,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, status::handoff_add(&Invoker::from_poise(ctx)?, &note).await?).await
+}
+
+/// Mark a handoff note as done.
+#[poise::command(slash_command, guild_only, rename = "resolve")]
+async fn handoff_resolve(
+    ctx: Context<'_>,
+    #[description = "The note's number"]
+    #[min = 1]
+    id: i32,
+) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, status::handoff_resolve(&Invoker::from_poise(ctx)?, id).await?).await
+}
+
+/// The open handoff notes.
+#[poise::command(slash_command, guild_only, rename = "list")]
+async fn handoff_list(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, status::handoff_list(&Invoker::from_poise(ctx)?).await?).await
 }
