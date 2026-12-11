@@ -14,6 +14,7 @@ pub enum Category {
     AutoMod,
     Protection,
     Records,
+    Staff,
     Config,
 }
 
@@ -470,7 +471,7 @@ impl ProtId {
     }
 }
 
-const CATEGORIES: [(Category, &str); 8] = [
+const CATEGORIES: [(Category, &str); 9] = [
     (Category::Members, "members"),
     (Category::NamesVoice, "names"),
     (Category::Channels, "channels"),
@@ -478,6 +479,7 @@ const CATEGORIES: [(Category, &str); 8] = [
     (Category::AutoMod, "automod"),
     (Category::Protection, "protection"),
     (Category::Records, "records"),
+    (Category::Staff, "staff"),
     (Category::Config, "config"),
 ];
 

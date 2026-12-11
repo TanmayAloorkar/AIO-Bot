@@ -31,8 +31,10 @@ pub async fn event_handler(
             audit::on_join(ctx, data, new_member).await
         }
         serenity::FullEvent::GuildCreate { guild, .. } if guild.id == data.home_guild => {
-            data.protection.invites.load(ctx, guild.id).await
+            data.protection.invites.load(ctx, guild.id).await;
+            crate::staff::status::on_guild_create(data, guild).await
         }
+        serenity::FullEvent::PresenceUpdate { new_data } => crate::staff::status::on_presence(data, new_data).await,
         serenity::FullEvent::InviteCreate { data: ev } => invites::on_invite_create(data, ev),
         serenity::FullEvent::InviteDelete { data: ev } => invites::on_invite_delete(data, ev),
         serenity::FullEvent::GuildBanAddition { guild_id, banned_user } => {
@@ -48,6 +50,7 @@ pub async fn event_handler(
             antinuke::on_entry(ctx, data, *guild_id, entry).await
         }
         serenity::FullEvent::GuildMemberUpdate { old_if_available, new, event } => {
+            crate::staff::standby::on_member_update(ctx, data, event.guild_id, event.user.id, &event.roles).await;
             let now = event.nick.as_deref().or(event.user.global_name.as_deref()).unwrap_or(&event.user.name);
             // No old copy: cannot tell what changed, so check anyway.
             if old_if_available.as_ref().is_none_or(|o| o.display_name() != now) {
@@ -62,7 +65,8 @@ pub async fn event_handler(
         }
         serenity::FullEvent::Message { new_message } => {
             messages::on_message(data, new_message);
-            engine::on_message(ctx, data, new_message).await
+            engine::on_message(ctx, data, new_message).await;
+            crate::staff::on_message(ctx, data, new_message).await
         }
         serenity::FullEvent::MessageUpdate { new, event, .. } => {
             // Before on_update, which overwrites the cached content used to spot real edits.
@@ -76,7 +80,11 @@ pub async fn event_handler(
             let ids: Vec<u64> = multiple_deleted_messages_ids.iter().map(|i| i.get()).collect();
             messages::on_bulk_delete(&ctx.http, data, channel_id.get(), &ids, *guild_id).await
         }
-        serenity::FullEvent::InteractionCreate { interaction } => crate::panel::handle(ctx, data, interaction).await,
+        serenity::FullEvent::InteractionCreate { interaction } => {
+            crate::panel::handle(ctx, data, interaction).await;
+            crate::staff::handle(ctx, data, interaction).await
+        }
+        serenity::FullEvent::ChannelDelete { channel, .. } => crate::staff::modmail::on_channel_delete(ctx, data, channel).await,
         _ => {}
     }
     Ok(())

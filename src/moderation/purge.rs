@@ -2,7 +2,8 @@ use crate::invoker::Invoker;
 use crate::logging::{send_log, LogCategory};
 use crate::moderation::actions::discord_error;
 use crate::moderation::commands::log_footer;
-use crate::moderation::perms::{authorize, member_facts, require_member};
+use crate::moderation::perms::{authorize_cmd, member_facts, require_member};
+use crate::staff::logic::StandbyCmd;
 use crate::reply::{done, Tone};
 use crate::{Error, UserError};
 use chrono::{DateTime, Duration, Utc};
@@ -79,7 +80,7 @@ fn channel_perms_ok(inv: &Invoker<'_>, channel: ChannelId, member: &Member, need
 }
 
 pub async fn run(inv: &Invoker<'_>, channel: ChannelId, amount: PurgeAmount, member: Option<UserId>, reason: Option<String>) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MANAGE_MESSAGES, None).await?;
+    authorize_cmd(inv, Permissions::MANAGE_MESSAGES, None, StandbyCmd::Purge, None).await?;
     let mod_m = require_member(inv, inv.user.id).await?;
     let mod_f = member_facts(inv.ctx, inv.guild_id, &mod_m).await?;
     let bypass = mod_f.is_owner || mod_f.permissions.contains(Permissions::ADMINISTRATOR);

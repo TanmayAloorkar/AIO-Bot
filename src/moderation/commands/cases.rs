@@ -3,7 +3,7 @@ use crate::logging::{case_embed, send_log, CaseEvent, LogCategory};
 use crate::moderation::cases::{self, Actor, Case};
 use crate::moderation::commands::{log_footer, username};
 use crate::moderation::notes;
-use crate::moderation::perms::authorize;
+use crate::moderation::perms::{authorize, authorize_view};
 use crate::reply::{self, done, list, Tone};
 use crate::settings;
 use crate::text::truncate;
@@ -68,7 +68,7 @@ pub async fn case_view(ctx: Context<'_>, #[min = 1] number: i32) -> Result<(), E
 }
 
 pub async fn case_view_core(inv: &Invoker<'_>, number: i32) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_view(inv, Permissions::MODERATE_MEMBERS, None).await?;
     let c = cases::get(&inv.data.db, inv.guild_id.get() as i64, number).await?.ok_or_else(|| not_found("Case"))?;
     let mut e = case_embed(&c, CaseEvent::Created);
     if let Some(by) = c.removed_by {
@@ -118,7 +118,7 @@ pub async fn history(ctx: Context<'_>, user: User) -> Result<(), Error> {
 }
 
 pub async fn history_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_view(inv, Permissions::MODERATE_MEMBERS, None).await?;
     let g = inv.guild_id.get() as i64;
     let db = &inv.data.db;
     let target = user.get() as i64;
@@ -130,7 +130,10 @@ pub async fn history_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed
         .iter()
         .take(MAX_LINES)
         .map(|c| {
-            let line = format!("**#{} {}** {} · {}", c.case_number, c.kind.label(), truncate(reason_of(c), 40), c.created_at.format("%-d %b"));
+            let mut line = format!("**#{} {}** {} · {}", c.case_number, c.kind.label(), truncate(reason_of(c), 40), c.created_at.format("%-d %b"));
+            if c.via_standby {
+                line.push_str(" · via Standby");
+            }
             match c.removed_by {
                 Some(b) => format!("~~{line}~~ · removed by <@{b}>"),
                 None => line,
@@ -168,7 +171,7 @@ pub async fn note_list(ctx: Context<'_>, user: User) -> Result<(), Error> {
 }
 
 pub async fn note_list_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_view(inv, Permissions::MODERATE_MEMBERS, None).await?;
     let all = notes::list(&inv.data.db, inv.guild_id.get() as i64, user.get() as i64).await?;
     let lines = all
         .iter()
@@ -187,7 +190,7 @@ pub async fn note_view(ctx: Context<'_>, #[min = 1] id: i64) -> Result<(), Error
 }
 
 pub async fn note_view_core(inv: &Invoker<'_>, id: i64) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_view(inv, Permissions::MODERATE_MEMBERS, None).await?;
     let n = notes::get(&inv.data.db, inv.guild_id.get() as i64, id).await?.ok_or_else(|| not_found("Note"))?;
     let about = format!("<@{}>", n.target_id);
     let by = format!("<@{}>", n.author_id);

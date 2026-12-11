@@ -4,7 +4,7 @@ use poise::serenity_prelude::{ButtonStyle, CreateActionRow, CreateButton, Create
 
 type Views = (CreateEmbed, Vec<CreateActionRow>);
 
-const HOME_ROWS: [(&str, &str); 8] = [
+const HOME_ROWS: [(&str, &str); 9] = [
     ("👤 Members", "Warn, timeout, kick and ban"),
     ("🏷️ Names & voice", "Nicknames, voice mute, move, disconnect"),
     ("🧹 Channels", "Purge messages, lockdown"),
@@ -12,10 +12,11 @@ const HOME_ROWS: [(&str, &str); 8] = [
     ("🤖 AutoMod", "Banned words, spam and link rules · Manage Server only"),
     ("🚨 Protection", "Raids, alt accounts, new accounts, anti-nuke · Manage Server only"),
     ("📁 Records", "History, cases and private notes"),
+    ("🧑‍💼 Staff", "Status, Standby, handoff notes, modmail"),
     ("⚙️ Config", "Bot settings · Manage Server only"),
 ];
 
-const HOME_ORDER: [(Category, ButtonStyle); 8] = [
+const HOME_ORDER: [(Category, ButtonStyle); 9] = [
     (Category::Members, ButtonStyle::Primary),
     (Category::NamesVoice, ButtonStyle::Primary),
     (Category::Channels, ButtonStyle::Primary),
@@ -23,6 +24,7 @@ const HOME_ORDER: [(Category, ButtonStyle); 8] = [
     (Category::AutoMod, ButtonStyle::Primary),
     (Category::Protection, ButtonStyle::Primary),
     (Category::Records, ButtonStyle::Primary),
+    (Category::Staff, ButtonStyle::Primary),
     (Category::Config, ButtonStyle::Secondary),
 ];
 
@@ -158,8 +160,8 @@ pub fn home() -> Views {
             rows.join("\n")
         ));
     let buttons: Vec<CreateButton> = HOME_ORDER.iter().zip(HOME_ROWS).map(|((c, st), (label, _))| button(PanelId::Category(*c), label, *st)).collect();
-    // Rows of 4 and 4 (Discord allows 5).
-    (embed, buttons.chunks(4).map(|c| CreateActionRow::Buttons(c.to_vec())).collect())
+    // Rows of 5 and 4 (Discord allows 5).
+    (embed, buttons.chunks(5).map(|c| CreateActionRow::Buttons(c.to_vec())).collect())
 }
 
 fn grouped(tone: Tone, title: &str, intro: &str, groups: &[Group], footer: Option<&str>) -> Views {
@@ -200,6 +202,7 @@ pub fn category(c: Category) -> Views {
         ),
         Category::Protection => (CreateEmbed::new().colour(Tone::Safety.colour()).title("🚨 Protection"), super::protection::overview_rows(false)),
         Category::Records => grouped(Tone::Records, "Records", "Look things up and keep notes.", RECORDS, None),
+        Category::Staff => super::staff::home(),
         Category::Config => {
             let mut e = CreateEmbed::new().colour(Tone::Config.colour()).title("Config").description("Bot settings. Changes apply right away.");
             let mut buttons = vec![];
@@ -237,7 +240,7 @@ mod tests {
 
     #[test]
     fn limits_and_every_id_decodes() {
-        let cats = [Category::Members, Category::NamesVoice, Category::Channels, Category::Safety, Category::AutoMod, Category::Protection, Category::Records, Category::Config];
+        let cats = [Category::Members, Category::NamesVoice, Category::Channels, Category::Safety, Category::AutoMod, Category::Protection, Category::Records, Category::Staff, Category::Config];
         for (embed, rows) in std::iter::once(home()).chain(cats.map(category)) {
             let v = serde_json::to_value(&rows).unwrap();
             assert!(v.as_array().unwrap().len() <= 5);
@@ -247,7 +250,7 @@ mod tests {
             let ids = button_ids(&rows);
             assert!(!ids.is_empty());
             for id in ids {
-                assert!(PanelId::decode(&id).is_some(), "{id}");
+                assert!(PanelId::decode(&id).is_some() || crate::staff::ids::StaffId::decode(&id).is_some(), "{id}");
             }
             let e = serde_json::to_value(&embed).unwrap();
             assert!(e["description"].as_str().map_or(0, |d| d.chars().count()) <= 4096);
@@ -278,16 +281,21 @@ mod tests {
     }
 
     #[test]
-    fn home_has_protection() {
-        let ids = button_ids(&home().1);
-        let cats: Vec<_> = ids.iter().map(|i| PanelId::decode(i)).collect();
+    fn home_has_staff_between_records_and_config() {
+        let ids: Vec<_> = button_ids(&home().1).iter().map(|i| PanelId::decode(i)).collect();
         use Category::*;
-        assert_eq!(cats, [Members, NamesVoice, Channels, Safety, AutoMod, Protection, Records, Config].map(|c| Some(PanelId::Category(c))));
+        assert_eq!(ids, [Members, NamesVoice, Channels, Safety, AutoMod, Protection, Records, Staff, Config].map(|c| Some(PanelId::Category(c))));
         let v = serde_json::to_value(home().1).unwrap();
         let lens: Vec<usize> = v.as_array().unwrap().iter().map(|r| r["components"].as_array().unwrap().len()).collect();
-        assert_eq!(lens, [4, 4]);
-        assert_eq!(v[1]["components"][1]["label"], "🚨 Protection");
-        assert_eq!(v[1]["components"][1]["style"], 1);
+        assert_eq!(lens, [5, 4]);
+        assert_eq!(v[1]["components"][2]["label"], "🧑‍💼 Staff");
+    }
+
+    #[test]
+    fn home_has_protection() {
+        let v = serde_json::to_value(home().1).unwrap();
+        assert_eq!(v[1]["components"][0]["label"], "🚨 Protection");
+        assert_eq!(v[1]["components"][0]["style"], 1);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod panel;
 pub mod safety;
 pub mod automod;
 pub mod protection;
+pub mod staff;
 
 #[derive(Clone)]
 pub struct Data {
@@ -19,6 +20,7 @@ pub struct Data {
     pub msg_cache: std::sync::Arc<logging::cache::MessageCache>,
     pub automod: std::sync::Arc<automod::engine::AutoMod>,
     pub protection: std::sync::Arc<protection::Runtime>,
+    pub staff: std::sync::Arc<staff::Runtime>,
 }
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Context<'a> = poise::Context<'a, Data, Error>;
@@ -37,7 +39,7 @@ impl std::error::Error for UserError {}
 pub fn all_commands() -> Vec<poise::Command<Data, Error>> {
     {
         use moderation::commands::{cases, punish::*};
-        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), healthcheck()]
+        vec![ping(), moderation::commands::config::config(), warn(), timeout(), untimeout(), kick(), ban(), tempban(), unban(), cases::case(), cases::history(), cases::note(), cases::mywarnings(), moderation::commands::nick::nick(), moderation::commands::voice::voice(), moderation::commands::purge::purge(), safety::commands::quarantine(), safety::lockdown::lockdown(), automod::commands::automod(), protection::commands::raid(), protection::commands::alts(), protection::commands::newaccounts(), protection::commands::antinuke(), staff::commands::reply_cmd(), staff::commands::anon_reply(), staff::commands::modmail(), staff::commands::snippet(), staff::commands::standby(), staff::commands::status(), staff::commands::handoff(), healthcheck()]
     }
 }
 
@@ -75,8 +77,40 @@ mod tests {
     }
 
     #[test]
+    fn registers_staff() {
+        let all = super::all_commands();
+        for n in ["reply", "anon-reply", "snippet", "standby"] {
+            assert!(all.iter().any(|c| c.name == n), "{n}");
+        }
+        let snippet = all.iter().find(|c| c.name == "snippet").unwrap();
+        let subs: Vec<&str> = snippet.subcommands.iter().map(|c| &*c.name).collect();
+        assert_eq!(subs, ["add", "remove", "list"]);
+        let standby = all.iter().find(|c| c.name == "standby").unwrap();
+        let subs: Vec<&str> = standby.subcommands.iter().map(|c| &*c.name).collect();
+        assert_eq!(subs, ["on", "off", "unblock"]);
+        for (n, want) in [("status", ["available", "busy", "unavailable"]), ("handoff", ["add", "resolve", "list"])] {
+            let c = all.iter().find(|c| c.name == n).unwrap_or_else(|| panic!("{n}"));
+            let subs: Vec<&str> = c.subcommands.iter().map(|c| &*c.name).collect();
+            assert_eq!(subs, want, "{n}");
+        }
+    }
+
+    #[test]
     fn registers_lockdown() {
         assert!(super::all_commands().iter().any(|c| c.name == "lockdown"));
+    }
+
+    #[test]
+    fn config_staff_registered_and_nested_ok() {
+        let cmds = super::all_commands();
+        let config = cmds.iter().find(|c| c.name == "config").expect("config");
+        let staff = config.subcommands.iter().find(|g| g.name == "staff").expect("config staff");
+        let names: Vec<&str> = staff.subcommands.iter().map(|s| &*s.name).collect();
+        for want in ["modmail-channel", "ticket-category", "staff-channel", "modmail-roles-add", "modmail-roles-remove", "modmail-roles-clear", "substaff-roles-add", "substaff-roles-remove", "substaff-roles-clear", "standby-role", "standby-commands", "standby-max", "appeal-cooldown", "modmail-on", "modmail-off", "appeals-on", "appeals-off", "view"] {
+            assert!(names.contains(&want), "{want} missing from {names:?}");
+        }
+        assert!(staff.subcommands.len() <= 25);
+        assert!(staff.subcommands.iter().all(|s| s.subcommands.is_empty()));
     }
 
     /// Discord allows command > group > subcommand only; deeper nesting fails registration at startup.

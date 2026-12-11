@@ -90,6 +90,7 @@ pub async fn enforce(ctx: &serenity::Context, data: &Data, member: &Member) -> R
             duration_secs: None,
             expires_at: None,
             dm_failed: false,
+            via_standby: false,
         },
     )
     .await?;

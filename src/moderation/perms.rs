@@ -1,5 +1,7 @@
 use crate::settings::{self, GuildSettings};
 use crate::invoker::Invoker;
+use crate::staff::logic::{is_staff, is_substaff_only, standby_allows, StandbyCmd};
+use crate::staff::store::{active_standby, get_settings, StaffSettings};
 use crate::{Error, UserError};
 use poise::serenity_prelude::{self as serenity, GuildId, Member, Permissions, UserId};
 
@@ -125,19 +127,84 @@ fn is_unknown_ban_code(code: isize) -> bool {
     code == 10026
 }
 
+/// Sub-staff never act on raw Discord permissions: only on Standby, only the admin-chosen commands.
+/// `standby` is the command (and, for a timeout, its seconds) when the caller has a Standby mapping.
+pub fn gate(
+    invoker: &MemberFacts,
+    gs: &GuildSettings,
+    ss: &StaffSettings,
+    required: Permissions,
+    standby: Option<(StandbyCmd, Option<i64>)>,
+    session_active: bool,
+) -> Result<(), String> {
+    if !is_substaff_only(invoker, gs, ss) {
+        return if can_moderate(invoker, gs, required) { Ok(()) } else { Err(Denied::NotModerator.message().into()) };
+    }
+    let Some((cmd, secs)) = standby else { return Err(Denied::NotModerator.message().into()) };
+    if !session_active {
+        return Err("Standby isn't active. Start it with /standby on.".into());
+    }
+    if !ss.standby_commands.iter().any(|c| c == cmd.token()) {
+        return Err("That command isn't allowed on Standby.".into());
+    }
+    // A timeout without its duration cannot be cap-checked, so it is refused.
+    if (cmd == StandbyCmd::Timeout && secs.is_none()) || !standby_allows(cmd, &ss.standby_commands, true, secs) {
+        return Err("On Standby, timeouts can be at most 1 hour.".into());
+    }
+    Ok(())
+}
+
+/// View-only access: like `gate` with no Standby mapping, but sub-staff may look.
+pub fn gate_view(invoker: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, required: Permissions) -> Result<(), String> {
+    if is_staff(invoker, gs, ss) {
+        return Ok(());
+    }
+    gate(invoker, gs, ss, required, None, false)
+}
+
 pub async fn authorize(
     inv: &Invoker<'_>,
     required: Permissions,
     target: Option<UserId>,
+) -> Result<GuildSettings, Error> {
+    authorize_inner(inv, required, target, None, false).await
+}
+
+/// For view-only commands: also lets sub-staff through. Never use for anything that changes state.
+pub async fn authorize_view(inv: &Invoker<'_>, required: Permissions, target: Option<UserId>) -> Result<GuildSettings, Error> {
+    authorize_inner(inv, required, target, None, true).await
+}
+
+/// Like `authorize`, but a sub-staff-only invoker passes when Standby allows `cmd`.
+/// For `Timeout`, `timeout_secs` must be `Some(effective seconds)`.
+pub async fn authorize_cmd(
+    inv: &Invoker<'_>,
+    required: Permissions,
+    target: Option<UserId>,
+    cmd: StandbyCmd,
+    timeout_secs: Option<i64>,
+) -> Result<GuildSettings, Error> {
+    authorize_inner(inv, required, target, Some((cmd, timeout_secs)), false).await
+}
+
+async fn authorize_inner(
+    inv: &Invoker<'_>,
+    required: Permissions,
+    target: Option<UserId>,
+    standby: Option<(StandbyCmd, Option<i64>)>,
+    view: bool,
 ) -> Result<GuildSettings, Error> {
     let guild_id = inv.guild_id;
     let s = settings::get_or_create(&inv.data.db, guild_id.get() as i64).await?;
     let sctx = inv.ctx;
     let invoker_m = require_member(inv, inv.user.id).await?;
     let invoker = member_facts(sctx, guild_id, &invoker_m).await?;
-    if !can_moderate(&invoker, &s, required) {
-        return Err(UserError(Denied::NotModerator.message().into()).into());
-    }
+    let ss = get_settings(&inv.data.db, guild_id.get() as i64).await?;
+    let active = standby.is_some()
+        && is_substaff_only(&invoker, &s, &ss)
+        && active_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?.is_some();
+    let gated = if view { gate_view(&invoker, &s, &ss, required) } else { gate(&invoker, &s, &ss, required, standby, active) };
+    gated.map_err(UserError)?;
     let bot_id = sctx.cache.current_user().id;
     let bot_m = require_member(inv, bot_id).await?;
     let bot = member_facts(sctx, guild_id, &bot_m).await?;
@@ -168,6 +235,7 @@ pub async fn require_manage_server(inv: &Invoker<'_>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::staff::store::StaffSettings;
 
     fn facts(id: u64, top: u16) -> MemberFacts {
         MemberFacts { user_id: id, is_owner: false, permissions: Permissions::empty(), role_ids: vec![], top_role_position: top }
@@ -211,6 +279,79 @@ mod tests {
         assert!(is_unknown_ban_code(10026));
         assert!(!is_unknown_ban_code(10007));
         assert!(!is_unknown_ban(&serenity::Error::Other("x")));
+    }
+
+    fn ss(sub: u64) -> StaffSettings {
+        StaffSettings { substaff_roles: vec![sub as i64], ..StaffSettings::defaults(1) }
+    }
+    fn helper(perms: Permissions) -> MemberFacts {
+        MemberFacts { permissions: perms, role_ids: vec![50], ..facts(1, 5) }
+    }
+    const PERM: Permissions = Permissions::MODERATE_MEMBERS;
+
+    #[test]
+    fn substaff_raw_perm_refused() {
+        let gs = GuildSettings::defaults(1);
+        let r = gate(&helper(PERM), &gs, &ss(50), PERM, None, false);
+        assert_eq!(r, Err(Denied::NotModerator.message().to_string()));
+        // Even a session does not help a command that has no Standby mapping.
+        assert!(gate(&helper(PERM), &gs, &ss(50), PERM, None, true).is_err());
+    }
+
+    #[test]
+    fn non_staff_with_raw_perm_still_passes() {
+        let gs = GuildSettings::defaults(1);
+        let m = MemberFacts { permissions: PERM, ..facts(1, 5) };
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, None, false), Ok(()));
+        assert_eq!(gate_view(&m, &gs, &ss(50), PERM), Ok(()));
+    }
+
+    #[test]
+    fn substaff_views_but_cannot_mutate() {
+        let gs = GuildSettings::defaults(1);
+        let s = ss(50);
+        let h = helper(Permissions::empty());
+        assert_eq!(gate_view(&h, &gs, &s, PERM), Ok(()));
+        assert!(gate(&h, &gs, &s, PERM, None, true).is_err());
+        assert!(gate_view(&facts(2, 5), &gs, &s, PERM).is_err());
+    }
+
+    #[test]
+    fn substaff_standby_allows_listed() {
+        let gs = GuildSettings::defaults(1);
+        let s = ss(50);
+        assert_eq!(gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Warn, None)), true), Ok(()));
+        assert_eq!(
+            gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Kick, None)), true),
+            Err("That command isn't allowed on Standby.".into())
+        );
+        assert_eq!(
+            gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Warn, None)), false),
+            Err("Standby isn't active. Start it with /standby on.".into())
+        );
+    }
+
+    #[test]
+    fn substaff_timeout_cap() {
+        let gs = GuildSettings::defaults(1);
+        let s = ss(50);
+        let h = helper(Permissions::empty());
+        assert_eq!(gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, Some(3600))), true), Ok(()));
+        assert_eq!(
+            gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, Some(3601))), true),
+            Err("On Standby, timeouts can be at most 1 hour.".into())
+        );
+        // Defensive: a timeout call site that forgot the duration is refused.
+        assert!(gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, None)), true).is_err());
+    }
+
+    #[test]
+    fn mod_unaffected() {
+        let gs = GuildSettings { mod_roles: vec![42], ..GuildSettings::defaults(1) };
+        let m = MemberFacts { role_ids: vec![42, 50], ..facts(1, 5) };
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, None, false), Ok(()));
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, Some((StandbyCmd::Kick, None)), false), Ok(()));
+        assert!(gate(&facts(1, 5), &gs, &ss(50), PERM, None, false).is_err());
     }
 
     #[test]

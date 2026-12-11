@@ -3,7 +3,8 @@ use crate::invoker::Invoker;
 use crate::moderation::actions::{execute, ActionRequest};
 use crate::moderation::cases::{Actor, CaseKind};
 use crate::moderation::commands::{action_reply, detail_lines};
-use crate::moderation::perms::{authorize, require_member};
+use crate::moderation::perms::{authorize_cmd, require_member};
+use crate::staff::logic::StandbyCmd;
 use crate::protection::antinuke;
 use crate::protection::logic::PunishSource;
 use crate::reply::{self, Tone};
@@ -24,6 +25,21 @@ fn spec(kind: CaseKind) -> Result<Spec, UserError> {
         other => return Err(UserError(format!("{} is not a punishment command.", other.label()))),
     };
     Ok(Spec { required, needs_member })
+}
+
+/// Standby command for a punishment; a timeout carries its effective seconds for the 1 hour cap.
+fn standby_cmd(kind: CaseKind, duration: Option<chrono::Duration>) -> Option<(StandbyCmd, Option<i64>)> {
+    let cmd = match kind {
+        CaseKind::Warn => StandbyCmd::Warn,
+        CaseKind::Timeout => return Some((StandbyCmd::Timeout, Some(duration.map_or(i64::MAX, |d| d.num_seconds())))),
+        CaseKind::Untimeout => StandbyCmd::Untimeout,
+        CaseKind::Kick => StandbyCmd::Kick,
+        CaseKind::Ban => StandbyCmd::Ban,
+        CaseKind::Tempban => StandbyCmd::Tempban,
+        CaseKind::Unban => StandbyCmd::Unban,
+        _ => return None,
+    };
+    Some((cmd, None))
 }
 
 fn validate(kind: CaseKind, reason: Option<&str>, duration: Option<chrono::Duration>, ban_delete_days: u8) -> Result<(), UserError> {
@@ -60,7 +76,8 @@ pub async fn punish(
 ) -> Result<CreateEmbed, Error> {
     let spec = spec(kind)?;
     validate(kind, reason.as_deref(), duration, ban_delete_days)?;
-    authorize(inv, spec.required, Some(user)).await?;
+    let (cmd, secs) = standby_cmd(kind, duration).ok_or_else(|| UserError(format!("{} is not a punishment command.", kind.label())))?;
+    authorize_cmd(inv, spec.required, Some(user), cmd, secs).await?;
     if spec.needs_member {
         require_member(inv, user).await?;
     }
@@ -152,6 +169,16 @@ pub async fn unban(ctx: Context<'_>, user: User, reason: Option<String>) -> Resu
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn standby_mapping_passes_timeout_seconds() {
+        assert_eq!(standby_cmd(CaseKind::Timeout, Some(Duration::minutes(90))), Some((StandbyCmd::Timeout, Some(5400))));
+        assert_eq!(standby_cmd(CaseKind::Warn, None), Some((StandbyCmd::Warn, None)));
+        assert_eq!(standby_cmd(CaseKind::Tempban, Some(Duration::days(1))), Some((StandbyCmd::Tempban, None)));
+        // A timeout without a duration must not slip under the cap.
+        assert!(standby_cmd(CaseKind::Timeout, None).unwrap().1.unwrap() > 3600);
+        assert_eq!(standby_cmd(CaseKind::NickSet, None), None);
+    }
 
     #[test]
     fn validation() {

@@ -4,13 +4,21 @@ use sqlx::{FromRow, PgPool};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Unban,
+    StandbyEnd,
+    StandbyWarn,
 }
 
 impl JobKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Unban => "unban",
+            Self::StandbyEnd => "standby_end",
+            Self::StandbyWarn => "standby_warn",
         }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Unban, Self::StandbyEnd, Self::StandbyWarn].into_iter().find(|k| k.as_str() == s)
     }
 }
 
@@ -49,12 +57,8 @@ pub async fn due(db: &PgPool, now: DateTime<Utc>) -> sqlx::Result<Vec<Job>> {
     .bind(now)
     .fetch_all(db)
     .await?;
-    // Only 'unban' exists today; unknown kinds are skipped rather than mis-run.
-    Ok(rows
-        .into_iter()
-        .filter(|r| r.kind == JobKind::Unban.as_str())
-        .map(|r| Job { id: r.id, guild_id: r.guild_id, kind: JobKind::Unban, target_id: r.target_id, run_at: r.run_at })
-        .collect())
+    // Unknown kinds are skipped rather than mis-run.
+    Ok(rows.into_iter().filter_map(|r| Some(Job { id: r.id, guild_id: r.guild_id, kind: JobKind::parse(&r.kind)?, target_id: r.target_id, run_at: r.run_at })).collect())
 }
 
 pub async fn mark_done(db: &PgPool, id: i64) -> sqlx::Result<()> {

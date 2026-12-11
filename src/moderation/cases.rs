@@ -80,6 +80,7 @@ pub struct NewCase {
     pub duration_secs: Option<i64>,
     pub expires_at: Option<DateTime<Utc>>,
     pub dm_failed: bool,
+    pub via_standby: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +95,7 @@ pub struct Case {
     pub created_at: DateTime<Utc>,
     pub expires_at: Option<DateTime<Utc>>,
     pub dm_failed: bool,
+    pub via_standby: bool,
     pub removed_at: Option<DateTime<Utc>>,
     pub removed_by: Option<i64>,
 }
@@ -116,6 +118,7 @@ fn from_row(r: &PgRow) -> Result<Case, sqlx::Error> {
         created_at: r.try_get("created_at")?,
         expires_at: r.try_get("expires_at")?,
         dm_failed: r.try_get("dm_failed")?,
+        via_standby: r.try_get("via_standby")?,
         removed_at: r.try_get("removed_at")?,
         removed_by: r.try_get("removed_by")?,
     })
@@ -134,8 +137,8 @@ pub async fn reserve_number(db: &PgPool, guild_id: i64) -> Result<i32, sqlx::Err
 pub async fn insert(db: &PgPool, number: i32, c: &NewCase) -> Result<Case, sqlx::Error> {
     let (actor, moderator_id) = c.actor.columns();
     let row = sqlx::query(
-        "INSERT INTO cases (guild_id, case_number, kind, target_id, actor, moderator_id, reason, duration_secs, expires_at, dm_failed) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *",
+        "INSERT INTO cases (guild_id, case_number, kind, target_id, actor, moderator_id, reason, duration_secs, expires_at, dm_failed, via_standby) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *",
     )
     .bind(c.guild_id)
     .bind(number)
@@ -147,6 +150,7 @@ pub async fn insert(db: &PgPool, number: i32, c: &NewCase) -> Result<Case, sqlx:
     .bind(c.duration_secs)
     .bind(c.expires_at)
     .bind(c.dm_failed)
+    .bind(c.via_standby)
     .fetch_one(db)
     .await?;
     from_row(&row)

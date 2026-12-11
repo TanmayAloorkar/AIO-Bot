@@ -3,7 +3,9 @@ use crate::moderation::cases::{Actor, CaseKind, NewCase};
 use crate::moderation::commands::{action_reply, detail_lines};
 use crate::reply::{self, Tone};
 use crate::invoker::Invoker;
-use crate::moderation::perms::{authorize, member_facts, require_member};
+use crate::moderation::perms::{authorize_cmd, member_facts, require_member};
+use crate::staff::logic::StandbyCmd;
+use crate::staff::store::is_on_standby;
 use crate::{Context, Error, UserError};
 use poise::serenity_prelude::{ChannelId, CreateEmbed, EditMember, GuildChannel, Permissions, User, UserId};
 
@@ -73,7 +75,12 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
         return Err(UserError(format!("{} is not a voice action.", kind.label())).into());
     }
     let need = required_permission(kind);
-    authorize(inv, need, Some(user)).await?;
+    let cmd = match kind {
+        CaseKind::VoiceMute | CaseKind::VoiceUnmute => StandbyCmd::VoiceMute,
+        CaseKind::VoiceDisconnect => StandbyCmd::VoiceDisconnect,
+        _ => StandbyCmd::VoiceMove,
+    };
+    authorize_cmd(inv, need, Some(user), cmd, None).await?;
     require_member(inv, user).await?;
     let guild_id = inv.guild_id;
     let current = inv
@@ -91,6 +98,8 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
     if !bot.permissions.contains(need) {
         return Err(UserError("I don't have permission to do that.".into()).into());
     }
+    // Read before the Discord action so a DB error cannot leave an unrecorded action.
+    let via_standby = is_on_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?;
     let audit = format!("Voice action by {}", inv.user.name);
     let edit = match kind {
         CaseKind::VoiceDisconnect => EditMember::new().disconnect_member(),
@@ -112,6 +121,7 @@ pub async fn voice_action(inv: &Invoker<'_>, user: UserId, kind: CaseKind, dest:
             duration_secs: None,
             expires_at: None,
             dm_failed: false,
+            via_standby,
         },
     )
     .await?;

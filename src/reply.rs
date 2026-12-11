@@ -21,6 +21,13 @@ impl Tone {
 
 /// Owner's chosen bar colour, #BAA3FF.
 pub const BAR: u32 = 0xbaa3ff;
+/// Semantic bars from the staff-tools mockups; everything else uses `BAR`.
+pub const RELAY_MEMBER: u32 = 0x23a55a;
+pub const RELAY_STAFF: u32 = 0xeb459e;
+pub const APPEAL: u32 = 0xf0b232;
+pub const ACCEPTED: u32 = 0x248046;
+pub const DENIED: u32 = 0xda373c;
+pub const CLOSED: u32 = 0x4e5058;
 const REFUSED: u32 = BAR;
 
 fn cut(s: &str, max: usize) -> String {

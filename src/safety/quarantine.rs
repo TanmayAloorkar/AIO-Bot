@@ -5,7 +5,7 @@ use crate::moderation::actions::{discord_error, record_or_log};
 use crate::moderation::cases::{Actor, CaseKind, NewCase};
 use crate::moderation::commands::punish::punish;
 use crate::moderation::commands::{log_footer, username};
-use crate::moderation::perms::{authorize, is_absent, member_facts, require_manage_server, require_member};
+use crate::moderation::perms::{authorize, authorize_view, is_absent, member_facts, require_manage_server, require_member};
 use crate::panel::id::PanelId;
 use crate::protection::logic::PunishSource;
 use crate::reply::{self, Tone};
@@ -170,6 +170,7 @@ pub async fn enter(
         duration_secs: None,
         expires_at: None,
         dm_failed: false,
+        via_standby: false,
     };
     record_or_log(ctx, data, None, case).await?;
     if posts_card(reason, row.answers.is_some()) {
@@ -257,6 +258,7 @@ pub async fn release(ctx: &serenity::Context, data: &Data, guild_id: GuildId, us
         duration_secs: None,
         expires_at: None,
         dm_failed: false,
+        via_standby: false,
     };
     record_or_log(ctx, data, None, case).await?;
     let footer = match actor {
@@ -381,7 +383,7 @@ pub async fn release_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed
 }
 
 pub async fn list_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, None).await?;
+    authorize_view(inv, Permissions::MODERATE_MEMBERS, None).await?;
     let rows = store::quarantine_list(&inv.data.db, inv.guild_id.get() as i64).await?;
     let lines: Vec<String> = rows
         .iter()

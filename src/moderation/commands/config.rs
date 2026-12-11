@@ -25,7 +25,7 @@ async fn manage_guild(ctx: Context<'_>) -> Result<bool, Error> {
 #[poise::command(
     slash_command,
     guild_only,
-    subcommands("modroles", "protected", "logs", "dm", "ladder", "decay", "nickwords", "nickfilter", "panel", "quarantine", "verification", "lockdown"),
+    subcommands("modroles", "protected", "logs", "dm", "ladder", "decay", "nickwords", "nickfilter", "panel", "quarantine", "verification", "lockdown", "staff"),
     default_member_permissions = "MANAGE_GUILD",
     check = "manage_guild"
 )]
@@ -498,4 +498,144 @@ mod tests {
         want.extend(LogCategory::ALL.map(Some));
         assert_eq!(mapped, want);
     }
+}
+
+// ---- /config staff (spec §9); same cores as Staff → Settings in the panel ----
+
+use crate::staff::config as staff_cfg;
+use crate::staff::ids::{SettingKey, ToggleKey};
+
+/// Modmail, appeals, Standby and status board settings.
+#[poise::command(
+    slash_command,
+    guild_only,
+    subcommands(
+        "st_modmail_channel", "st_ticket_category", "st_staff_channel", "st_modmail_roles_add", "st_modmail_roles_remove", "st_modmail_roles_clear",
+        "st_substaff_roles_add", "st_substaff_roles_remove", "st_substaff_roles_clear", "st_standby_role", "st_standby_commands", "st_standby_max",
+        "st_appeal_cooldown", "st_modmail_on", "st_modmail_off", "st_appeals_on", "st_appeals_off", "st_view"
+    )
+)]
+pub async fn staff(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+async fn st_channel(ctx: Context<'_>, key: SettingKey, channel: Option<GuildChannel>) -> Result<(), Error> {
+    ctx.defer_ephemeral().await?;
+    reply::send(ctx, staff_cfg::set_channel(&Invoker::from_poise(ctx)?, key, channel.map(|c| c.id.get() as i64)).await?).await
+}
+
+/// Where new ticket and appeal cards go. Leave empty to clear.
+#[poise::command(slash_command, guild_only, rename = "modmail-channel")]
+async fn st_modmail_channel(ctx: Context<'_>, #[channel_types("Text")] channel: Option<GuildChannel>) -> Result<(), Error> {
+    st_channel(ctx, SettingKey::ModmailChannel, channel).await
+}
+
+/// The category ticket channels are made in. Leave empty to clear.
+#[poise::command(slash_command, guild_only, rename = "ticket-category")]
+async fn st_ticket_category(ctx: Context<'_>, #[channel_types("Category")] category: Option<GuildChannel>) -> Result<(), Error> {
+    st_channel(ctx, SettingKey::TicketCategory, category).await
+}
+
+/// Where the status board and Standby announcements go. Leave empty to clear.
+#[poise::command(slash_command, guild_only, rename = "staff-channel")]
+async fn st_staff_channel(ctx: Context<'_>, #[channel_types("Text")] channel: Option<GuildChannel>) -> Result<(), Error> {
+    st_channel(ctx, SettingKey::StaffChannel, channel).await
+}
+
+async fn st_roles(ctx: Context<'_>, key: SettingKey, change: staff_cfg::RoleChange) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::set_roles(&Invoker::from_poise(ctx)?, key, change).await?).await
+}
+
+/// Let this role handle modmail.
+#[poise::command(slash_command, guild_only, rename = "modmail-roles-add")]
+async fn st_modmail_roles_add(ctx: Context<'_>, role: Role) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::ModmailRoles, staff_cfg::RoleChange::Add(role.id.get() as i64)).await
+}
+
+/// Stop this role handling modmail.
+#[poise::command(slash_command, guild_only, rename = "modmail-roles-remove")]
+async fn st_modmail_roles_remove(ctx: Context<'_>, role: Role) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::ModmailRoles, staff_cfg::RoleChange::Remove(role.id.get() as i64)).await
+}
+
+/// No modmail roles.
+#[poise::command(slash_command, guild_only, rename = "modmail-roles-clear")]
+async fn st_modmail_roles_clear(ctx: Context<'_>) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::ModmailRoles, staff_cfg::RoleChange::Clear).await
+}
+
+/// Make this role sub-staff (may use Standby).
+#[poise::command(slash_command, guild_only, rename = "substaff-roles-add")]
+async fn st_substaff_roles_add(ctx: Context<'_>, role: Role) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Add(role.id.get() as i64)).await
+}
+
+/// Stop treating this role as sub-staff.
+#[poise::command(slash_command, guild_only, rename = "substaff-roles-remove")]
+async fn st_substaff_roles_remove(ctx: Context<'_>, role: Role) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Remove(role.id.get() as i64)).await
+}
+
+/// No sub-staff roles.
+#[poise::command(slash_command, guild_only, rename = "substaff-roles-clear")]
+async fn st_substaff_roles_clear(ctx: Context<'_>) -> Result<(), Error> {
+    st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Clear).await
+}
+
+/// The role Standby gives. Leave empty to clear.
+#[poise::command(slash_command, guild_only, rename = "standby-role")]
+async fn st_standby_role(ctx: Context<'_>, role: Option<Role>) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::set_standby_role(&Invoker::from_poise(ctx)?, role.map(|r| r.id.get() as i64)).await?).await
+}
+
+/// Commands allowed on Standby, comma separated (e.g. warn, timeout, purge). Errors list the rest.
+#[poise::command(slash_command, guild_only, rename = "standby-commands")]
+async fn st_standby_commands(ctx: Context<'_>, commands: String) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::set_standby_commands(&Invoker::from_poise(ctx)?, vec![commands]).await?).await
+}
+
+/// Longest Standby session, in minutes.
+#[poise::command(slash_command, guild_only, rename = "standby-max")]
+async fn st_standby_max(ctx: Context<'_>, #[min = 1] #[max = 1440] minutes: i64) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::set_standby_max(&Invoker::from_poise(ctx)?, minutes).await?).await
+}
+
+/// Days before a denied appeal can be sent again.
+#[poise::command(slash_command, guild_only, rename = "appeal-cooldown")]
+async fn st_appeal_cooldown(ctx: Context<'_>, #[min = 0] #[max = 365] days: i64) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::set_appeal_cooldown(&Invoker::from_poise(ctx)?, days).await?).await
+}
+
+async fn st_toggle(ctx: Context<'_>, key: ToggleKey, on: bool) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::toggle(&Invoker::from_poise(ctx)?, key, on).await?).await
+}
+
+/// Turn modmail on (needs the modmail channel and ticket category).
+#[poise::command(slash_command, guild_only, rename = "modmail-on")]
+async fn st_modmail_on(ctx: Context<'_>) -> Result<(), Error> {
+    st_toggle(ctx, ToggleKey::Modmail, true).await
+}
+
+/// Turn modmail off: DMs to the bot get no reply.
+#[poise::command(slash_command, guild_only, rename = "modmail-off")]
+async fn st_modmail_off(ctx: Context<'_>) -> Result<(), Error> {
+    st_toggle(ctx, ToggleKey::Modmail, false).await
+}
+
+/// Turn appeals on (needs the modmail channel and ticket category).
+#[poise::command(slash_command, guild_only, rename = "appeals-on")]
+async fn st_appeals_on(ctx: Context<'_>) -> Result<(), Error> {
+    st_toggle(ctx, ToggleKey::Appeals, true).await
+}
+
+/// Turn appeals off.
+#[poise::command(slash_command, guild_only, rename = "appeals-off")]
+async fn st_appeals_off(ctx: Context<'_>) -> Result<(), Error> {
+    st_toggle(ctx, ToggleKey::Appeals, false).await
+}
+
+/// Show every staff setting.
+#[poise::command(slash_command, guild_only, rename = "view")]
+async fn st_view(ctx: Context<'_>) -> Result<(), Error> {
+    reply::send(ctx, staff_cfg::view(&Invoker::from_poise(ctx)?).await?).await
 }

@@ -145,6 +145,9 @@ pub fn case_embed(c: &Case, ev: CaseEvent) -> CreateEmbed {
     if c.dm_failed {
         e = e.field("Note", "DM failed", false);
     }
+    if c.via_standby {
+        e = e.field("Via", "Standby", true);
+    }
     match ev {
         CaseEvent::Created => e,
         CaseEvent::ReasonEdited => e.footer(CreateEmbedFooter::new("Reason edited")),
@@ -191,6 +194,7 @@ mod tests {
             created_at: chrono::Utc::now(),
             expires_at: None,
             dm_failed: true,
+            via_standby: false,
             removed_at: None,
             removed_by: None,
         }
