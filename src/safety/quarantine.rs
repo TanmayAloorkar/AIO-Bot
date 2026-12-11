@@ -269,9 +269,16 @@ pub async fn release(ctx: &serenity::Context, data: &Data, guild_id: GuildId, us
     Ok(true)
 }
 
+/// Deny kicks or bans, so it is gated like /kick or /ban.
+fn deny_key(deny_action: &str) -> crate::moderation::access::CommandKey {
+    use crate::moderation::access::CommandKey;
+    if deny_action == "ban" { CommandKey::Ban } else { CommandKey::Kick }
+}
+
 pub async fn deny(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
     let (gid, uid) = (inv.guild_id.get() as i64, user.get() as i64);
+    let action = store::get_settings(&inv.data.db, gid).await?.deny_action;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), deny_key(&action)).await?;
     let row = store::quarantine_get(&inv.data.db, gid, uid).await?.ok_or_else(|| UserError(NOT_QUARANTINED.into()))?;
     let s = store::get_settings(&inv.data.db, gid).await?;
     let kind = if s.deny_action == "ban" { CaseKind::Ban } else { CaseKind::Kick };
@@ -531,6 +538,13 @@ async fn join(ctx: &serenity::Context, data: &Data, member: &Member) -> Result<b
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deny_uses_kick_or_ban_key() {
+        use crate::moderation::access::CommandKey;
+        assert_eq!(deny_key("ban"), CommandKey::Ban);
+        assert_eq!(deny_key("kick"), CommandKey::Kick);
+    }
+
     #[test]
     fn sync_lines_lists_failures_only_when_present() {
         let l = super::sync_lines(5, vec![]);
