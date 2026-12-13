@@ -138,6 +138,7 @@ table{width:100%;border-collapse:collapse}
 @media (max-width:900px){
   .shell{grid-template-columns:1fr}
   .side{display:none}
+  .mnav{display:block}
   .ov,.ed{grid-template-columns:1fr}
   .row{grid-template-columns:1fr;gap:12px}
   .kpis{grid-template-columns:1fr 1fr;gap:12px}
@@ -150,6 +151,11 @@ table{width:100%;border-collapse:collapse}
 a{color:inherit}
 .nav{display:flex}
 form.inline{display:inline}
+.mnav{display:none;margin:16px 0 0}
+.mnav summary{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line-2);background:var(--panel);cursor:pointer;font-size:13px;list-style:none}
+.mnav summary::-webkit-details-marker{display:none}
+.mnav[open] summary{border-color:var(--lav)}
+.mnav .nav{padding:12px 8px;min-height:44px;align-items:center}
 .notice{margin:0 0 16px;padding:10px 14px;border-radius:var(--r-s);border:1px solid var(--line-2);background:var(--panel)}
 .notice.err{border-color:var(--red);color:#fff}
 .notice.ok{border-color:var(--green)}
@@ -174,7 +180,7 @@ span.f{display:block;font-size:12px;color:var(--muted);margin:0 0 6px}
 
 .in{background:var(--inset);border:1px solid var(--line);border-radius:var(--r-s);padding:7px 10px;width:100%;max-width:420px;min-height:38px;font-size:14px}
 .in:hover{border-color:rgba(174,158,255,.35)}
-select.in{cursor:pointer}
+select.in{cursor:pointer;padding-right:34px;background-image:url('data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%278%27 fill=%27none%27 stroke=%27%23fff%27 stroke-opacity=%27.72%27 stroke-width=%271.6%27%3E%3Cpath d=%27M1 1.5l5 5 5-5%27/%3E%3C/svg%3E');background-repeat:no-repeat;background-position:right 12px center}
 textarea.in{max-width:none;resize:vertical}
 input.in[type=number]{width:96px}
 .in:disabled{opacity:.6;cursor:not-allowed}
