@@ -31,7 +31,7 @@ fn gid(inv: &Invoker<'_>) -> i64 {
 }
 
 /// Auto roles must be real, not managed, and below the bot (it hands them out).
-async fn check_roles(inv: &Invoker<'_>, roles: &[i64]) -> Result<(), Error> {
+pub(crate) async fn check_roles(inv: &Invoker<'_>, roles: &[i64]) -> Result<(), Error> {
     if roles.is_empty() {
         return Ok(());
     }

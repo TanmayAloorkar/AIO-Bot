@@ -29,7 +29,7 @@ pub async fn invalidate() {
     *CACHE.write().await = None;
 }
 
-async fn cached(data: &Data) -> Option<Arc<Cached>> {
+pub(crate) async fn cached(data: &Data) -> Option<Arc<Cached>> {
     if let Some(c) = CACHE.read().await.as_ref() {
         return Some(c.clone());
     }

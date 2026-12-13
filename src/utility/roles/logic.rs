@@ -25,7 +25,7 @@ fn len(t: &str) -> usize {
     t.chars().count()
 }
 
-fn cut(t: String, max: usize) -> String {
+pub fn cut(t: String, max: usize) -> String {
     if len(&t) > max { t.chars().take(max).collect() } else { t }
 }
 
@@ -113,7 +113,7 @@ pub fn parse_emoji(s: &str) -> Option<ReactionType> {
 }
 
 /// The menu message: an embed, plus buttons or a select. Reaction menus have no components.
-pub fn menu_message(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> CreateMessage {
+pub fn menu_parts(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> (CreateEmbed, Vec<CreateActionRow>) {
     let name = |id: i64| names.iter().find(|(i, _)| *i == id).map_or_else(|| "deleted role".to_string(), |(_, n)| n.clone());
     let mut e = CreateEmbed::new().colour(Tone::Panel.colour());
     if !m.title.is_empty() {
@@ -122,7 +122,7 @@ pub fn menu_message(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> Creat
     if !m.text.is_empty() {
         e = e.description(cut(m.text.clone(), 4096));
     }
-    let mut msg = CreateMessage::new().embed(e).allowed_mentions(CreateAllowedMentions::new());
+    let mut rows: Vec<CreateActionRow> = vec![];
     match m.kind.as_str() {
         "buttons" => {
             let buttons: Vec<CreateButton> = rs
@@ -136,7 +136,7 @@ pub fn menu_message(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> Creat
                     }
                 })
                 .collect();
-            msg = msg.components(buttons.chunks(5).map(|c| CreateActionRow::Buttons(c.to_vec())).collect());
+            rows = buttons.chunks(5).map(|c| CreateActionRow::Buttons(c.to_vec())).collect();
         }
         "select" => {
             let options: Vec<CreateSelectMenuOption> = rs
@@ -152,11 +152,22 @@ pub fn menu_message(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> Creat
                 .collect();
             let max = if m.mode == "one" { 1 } else { options.len().clamp(1, MAX_MENU_ROLES) as u8 };
             let menu = CreateSelectMenu::new(format!("rr:s:{}", m.id), CreateSelectMenuKind::String { options }).placeholder("Choose roles").min_values(1).max_values(max);
-            msg = msg.components(vec![CreateActionRow::SelectMenu(menu)]);
+            rows = vec![CreateActionRow::SelectMenu(menu)];
         }
         _ => {}
     }
-    msg
+    (e, rows)
+}
+
+pub fn menu_message(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> CreateMessage {
+    let (e, rows) = menu_parts(m, rs, names);
+    let msg = CreateMessage::new().embed(e).allowed_mentions(CreateAllowedMentions::new());
+    if rows.is_empty() { msg } else { msg.components(rows) }
+}
+
+pub fn menu_edit(m: &Menu, rs: &[MenuRole], names: &[(i64, String)]) -> EditMessage {
+    let (e, rows) = menu_parts(m, rs, names);
+    EditMessage::new().embed(e).components(rows)
 }
 
 pub fn validate_menu(m: &Menu, rs: &[MenuRole]) -> Result<(), UserError> {
