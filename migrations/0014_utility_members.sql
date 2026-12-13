@@ -6,7 +6,7 @@ CREATE TABLE member_settings (
     welcome_embed BOOLEAN NOT NULL DEFAULT true,
     welcome_title TEXT NOT NULL DEFAULT 'Welcome to {server}, {user}!',
     welcome_text TEXT NOT NULL DEFAULT '{mention}, you''re member #{count}. Say hi!',
-    welcome_colour INTEGER NOT NULL DEFAULT 11443967,
+    welcome_colour INTEGER NOT NULL DEFAULT 12231679,
     welcome_image TEXT NOT NULL DEFAULT '',
     welcome_button_label TEXT NOT NULL DEFAULT '',
     welcome_button_url TEXT NOT NULL DEFAULT '',
