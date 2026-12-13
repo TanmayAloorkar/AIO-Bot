@@ -19,6 +19,11 @@ pub struct Safety;
 
 const MAX_QUESTIONS: usize = 5;
 
+/// A switch, not a button: Enter in a text field submits with the first submit button, which must not repost.
+pub fn repost_control() -> String {
+    super::form::switch("repost", "Repost the verify message when I save", "Deletes the old message and posts it again with these settings.", false)
+}
+
 /// Filled question/answer pairs as the cores' `question | answer` lines.
 pub fn quiz_lines(form: &Fields) -> Vec<String> {
     (0..MAX_QUESTIONS)
@@ -78,7 +83,7 @@ impl TabbedPage for Safety {
                         + &field("vc", "Channel", &channel_select("vc", "channel", &chans, s.verify_channel_id, "#"))
                         + &group("vroles", "Roles given on pass", &picker("vroles", &assignable_roles(staff), &s.verify_roles, "@"))
                         + &field("vd", "Message text", &area("vd", "desc", &s.verify_description, 3))
-                        + r#"<button class="btn" type="submit" name="repost" value="1">Save and repost the verify message</button>"#),
+                        + &repost_control()),
                 ) + &row("Quiz", "Up to 5 questions. Answers are matched loosely. Leave a pair empty to drop it.", None, &qs);
                 View {
                     html,
@@ -205,6 +210,12 @@ pub async fn post(staff: Staff, State(state): State<WebState>, Query(q): Query<F
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repost_is_not_a_submit_button() {
+        // Enter in a text field submits with the form's first submit button; repost must not be it.
+        assert!(!repost_control().contains("type=\"submit\"") && repost_control().contains("name=\"repost\""));
+    }
 
     #[test]
     fn quiz_lines_from_form() {

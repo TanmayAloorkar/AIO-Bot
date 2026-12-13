@@ -18,8 +18,17 @@ use axum::Form;
 
 pub struct StaffPage;
 
+
 fn cmds() -> Vec<(&'static str, &'static str)> {
     StandbyCmd::ALL.iter().map(|c| (c.token(), c.token())).collect()
+}
+
+/// Same commands, whatever the order (the form lists them in a fixed order, the store in the order given).
+pub fn same_set(a: &[String], b: &[String]) -> bool {
+    let (mut a, mut b) = (a.to_vec(), b.to_vec());
+    a.sort();
+    b.sort();
+    a == b
 }
 
 fn sorted(v: &[i64]) -> Vec<i64> {
@@ -122,7 +131,7 @@ impl TabbedPage for StaffPage {
                     done.push(format!("Standby role: {}", sr.map_or("not set".into(), |r| n.role(r))));
                 }
                 let c = checked(form, "cmd", &cmds());
-                if c != s.standby_commands {
+                if !same_set(&c, &s.standby_commands) {
                     let _ = core::set_standby_commands(inv, c.clone()).await?;
                     done.push(format!("Standby commands: {}", if c.is_empty() { "none".into() } else { c.join(", ") }));
                 }
@@ -142,4 +151,15 @@ pub async fn get(staff: Staff, State(state): State<WebState>, Query(q): Query<Fi
 
 pub async fn post(staff: Staff, State(state): State<WebState>, Query(q): Query<Fields>, Form(form): Form<Fields>) -> Response {
     tabbed::post::<StaffPage>(&staff, &state, &q, &form).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_commands_compared_as_a_set() {
+        assert!(same_set(&["kick".to_string(), "warn".to_string()], &["warn".to_string(), "kick".to_string()]));
+        assert!(!same_set(&["kick".to_string()], &["warn".to_string()]));
+    }
 }

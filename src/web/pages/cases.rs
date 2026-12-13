@@ -69,6 +69,16 @@ pub fn ladder_from_form(form: &Fields) -> Result<Vec<LadderRule>, UserError> {
     Ok(rows)
 }
 
+/// What saving the DM box does: `None` nothing, `Some(None)` back to the default, `Some(Some(t))` new text.
+/// An emptied box means "use the default", never an empty DM.
+pub fn dm_change(text: &str, custom: Option<&str>, default: &str) -> Option<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return custom.map(|_| None);
+    }
+    (text != custom.unwrap_or(default)).then(|| Some(text.to_string()))
+}
+
 /// The DM as a member would read it, with sample values, escaped.
 pub fn preview(template: &str) -> String {
     let v = TemplateVars { action: "warn", reason: "spamming in #general", duration: Some("1h"), server: "Scarlms", case_number: 128, moderator: None };
@@ -196,11 +206,17 @@ impl TabbedPage for Cases {
                         done.push(format!("{} DM: reset to default", kind.label()));
                     }
                 } else {
-                    let text = form.get("text").map_or("", |t| t.trim()).replace("\r\n", "\n");
-                    let now = custom.unwrap_or_else(|| templates::default_template(kind).to_string());
-                    if text != now {
-                        let _ = core::set_dm_template(inv, kind, Some(text)).await?;
-                        done.push(format!("{} DM text changed", kind.label()));
+                    let text = form.get("text").map_or(String::new(), |t| t.replace("\r\n", "\n"));
+                    match dm_change(&text, custom.as_deref(), templates::default_template(kind)) {
+                        None => {}
+                        Some(None) => {
+                            let _ = core::set_dm_template(inv, kind, None).await?;
+                            done.push(format!("{} DM: reset to default", kind.label()));
+                        }
+                        Some(t) => {
+                            let _ = core::set_dm_template(inv, kind, t).await?;
+                            done.push(format!("{} DM text changed", kind.label()));
+                        }
                     }
                 }
             }
@@ -294,6 +310,15 @@ mod tests {
 
     #[test]
     fn dm_preview_escapes() {
+        assert_eq!(dm_change("  ", Some("custom"), "d"), Some(None), "empty text resets");
+        assert_eq!(dm_change("", None, "d"), None, "empty with default: nothing to do");
+        assert_eq!(dm_change("same", Some("same"), "d"), None);
+        assert_eq!(dm_change("new", None, "d"), Some(Some("new".into())));
+        assert_eq!(dm_change("d", None, "d"), None, "typing the default changes nothing");
+    }
+
+    #[test]
+    fn dm_preview_escapes_too() {
         let p = preview("Hi <script>x</script> in {server}, case {case}");
         assert!(p.contains("&lt;script&gt;") && p.contains("Scarlms") && p.contains("128"), "{p}");
     }
