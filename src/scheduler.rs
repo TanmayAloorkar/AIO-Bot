@@ -60,6 +60,7 @@ pub async fn run(ctx: serenity::Context, data: Data) {
         crate::utility::voice::hooks::sweep(&ctx, &data).await;
         crate::engage::community::hooks::tick(&ctx, &data).await;
         crate::engage::rewards::hooks::tick(&ctx, &data).await;
+        crate::engage::giveaways::hooks::tick(&ctx, &data).await;
         match jobs::due(&data.db, Utc::now()).await {
             Ok(list) => {
                 for job in list {
