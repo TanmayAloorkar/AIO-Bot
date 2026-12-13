@@ -47,6 +47,18 @@ async fn suggestions_votes_and_decisions(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn suggestion_limit_and_response_lookup(pool: PgPool) {
+    let (p1, p2) = (pool.clone(), pool.clone());
+    let (a, b) = tokio::join!(create_suggestion_limited(&p1, 1, 9, 5, "a", 1), create_suggestion_limited(&p2, 1, 9, 5, "b", 1));
+    assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|x| x.is_some()).count(), 1, "two quick submits make one");
+    let id = save_form(&pool, &form("f", true), &by()).await.unwrap();
+    let f = get_form(&pool, id).await.unwrap().unwrap();
+    assert!(!has_responded(&pool, id, 5).await.unwrap());
+    add_response(&pool, &f, 5, &["a".to_string(), "b".to_string()]).await.unwrap();
+    assert!(has_responded(&pool, id, 5).await.unwrap() && !has_responded(&pool, id, 6).await.unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn forms_and_responses(pool: PgPool) {
     let id = save_form(&pool, &form("feedback", true), &by()).await.unwrap();
     assert!(form_by_name(&pool, 1, "feedback").await.unwrap().is_some());

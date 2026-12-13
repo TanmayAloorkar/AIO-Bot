@@ -114,7 +114,7 @@ impl TabbedPage for CommunityPage {
                             + &group("tr", "Staff roles that see tickets", &picker("tr", &roles, &s.tickets_staff_roles, "@"))
                             + &field("tm", "Open tickets per member (1 to 5)", &num("tm", "tm", s.tickets_max_open.into(), "tickets"))),
                     ) + &row("Open tickets", "Staff close them inside the channel.", None, &list),
-                    shown: format!("{s:?}"),
+                    shown: format!("{}|{:?}|{:?}|{:?}|{}", s.tickets_enabled, s.tickets_category, s.tickets_log_channel, s.tickets_staff_roles, s.tickets_max_open),
                     editable: true,
                 }
             }

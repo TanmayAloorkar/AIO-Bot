@@ -217,7 +217,7 @@ pub fn overwrites(guild: GuildId, bot: UserId, member: UserId, staff_roles: &[i6
     let see = Permissions::VIEW_CHANNEL | Permissions::SEND_MESSAGES | Permissions::READ_MESSAGE_HISTORY | Permissions::ATTACH_FILES | Permissions::EMBED_LINKS;
     let mut v = vec![PermissionOverwrite { allow: Permissions::empty(), deny: Permissions::VIEW_CHANNEL, kind: PermissionOverwriteType::Role(RoleId::new(guild.get())) }];
     v.push(PermissionOverwrite { allow: see, deny: Permissions::empty(), kind: PermissionOverwriteType::Member(member) });
-    v.extend(staff_roles.iter().map(|r| PermissionOverwrite { allow: see | Permissions::MANAGE_MESSAGES, deny: Permissions::empty(), kind: PermissionOverwriteType::Role(RoleId::new(*r as u64)) }));
+    v.extend(staff_roles.iter().filter(|r| **r as u64 != guild.get()).map(|r| PermissionOverwrite { allow: see | Permissions::MANAGE_MESSAGES, deny: Permissions::empty(), kind: PermissionOverwriteType::Role(RoleId::new(*r as u64)) }));
     v.push(PermissionOverwrite { allow: see | Permissions::MANAGE_CHANNELS | Permissions::MANAGE_MESSAGES, deny: Permissions::empty(), kind: PermissionOverwriteType::Member(bot) });
     v
 }
@@ -255,6 +255,18 @@ pub fn transcript_text(t: &Ticket, closer: &str, lines: &[(DateTime<Utc>, String
         out.push_str(&format!("[{}] {}: {}\n", at.format("%Y-%m-%d %H:%M"), who, text));
     }
     out
+}
+
+/// Keeps a transcript under Discord's upload limit, cutting on a character boundary.
+pub fn cap_bytes(s: String, max: usize) -> String {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[transcript cut]", &s[..end])
 }
 
 pub fn ticket_log_embed(t: &Ticket, closer: &str, messages: usize) -> CreateEmbed {
@@ -401,6 +413,22 @@ mod tests {
         assert_eq!(serde_json::to_value(rows).unwrap()[0]["components"][0]["custom_id"], "tk:c:42");
         assert_eq!(serde_json::to_value(ticket_modal()).unwrap()["components"].as_array().unwrap().len(), 1);
         assert_eq!(serde_json::to_value(ticket_panel().1).unwrap()[0]["components"][0]["custom_id"], "tk:o");
+    }
+
+    #[test]
+    fn everyone_and_managed_roles_never_widen_ticket_access() {
+        let ov = overwrites(GuildId::new(100), UserId::new(1), UserId::new(5), &[100, 30]);
+        let on_everyone: Vec<_> = ov.iter().filter(|o| matches!(o.kind, PermissionOverwriteType::Role(r) if r.get() == 100)).collect();
+        assert_eq!(on_everyone.len(), 1, "@everyone is never a staff role");
+        assert!(on_everyone[0].deny.contains(Permissions::VIEW_CHANNEL) && on_everyone[0].allow.is_empty());
+    }
+
+    #[test]
+    fn transcripts_are_capped_on_a_char_boundary() {
+        assert_eq!(cap_bytes("short".into(), 100), "short");
+        let big = "é".repeat(100);
+        let capped = cap_bytes(big, 51);
+        assert!(capped.len() <= 51 + 20 && capped.ends_with("[transcript cut]"), "{}", capped.len());
     }
 
     #[test]

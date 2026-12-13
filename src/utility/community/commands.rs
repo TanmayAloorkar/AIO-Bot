@@ -55,10 +55,9 @@ pub async fn suggest_core(inv: &Invoker<'_>, text: &str) -> Result<CreateEmbed, 
     let s = store::settings(&inv.data.db, gid(inv)).await?;
     let Some(channel) = s.suggestions_channel.filter(|_| s.suggestions_enabled) else { return refuse("Suggestions aren't open right now.") };
     let user = inv.user.id.get() as i64;
-    if store::undecided_count(&inv.data.db, gid(inv), user).await? >= MAX_UNDECIDED {
+    let Some(id) = store::create_suggestion_limited(&inv.data.db, gid(inv), channel, user, text.trim(), MAX_UNDECIDED).await? else {
         return refuse("You have 5 suggestions waiting for a decision. Wait for staff to decide on one first.");
-    }
-    let id = store::create_suggestion(&inv.data.db, gid(inv), channel, user, text.trim()).await?;
+    };
     let sug = store::get_suggestion(&inv.data.db, id).await?.expect("just created");
     let msg = CreateMessage::new().embed(logic::suggestion_embed(&sug, &inv.user.name, None)).components(logic::suggestion_components(&sug, 0, 0)).allowed_mentions(CreateAllowedMentions::new());
     match ChannelId::new(channel as u64).send_message(&inv.ctx.http, msg).await {
@@ -128,7 +127,7 @@ pub async fn forms_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let list = store::forms(&inv.data.db, gid(inv)).await?;
     let mut lines = vec![];
     for f in &list {
-        lines.push(format!("`{}` — {} question{}, {} answer{} → <#{}>{}", f.name, f.questions.len(), if f.questions.len() == 1 { "" } else { "s" }, store::response_count(&inv.data.db, f.id).await?, "s", f.channel_id, if f.enabled { "" } else { " (off)" }));
+        lines.push(format!("`{}` — {} question{}, {} answer{} → <#{}>{}", f.name, f.questions.len(), if f.questions.len() == 1 { "" } else { "s" }, store::response_count(&inv.data.db, f.id).await?, if store::response_count(&inv.data.db, f.id).await? == 1 { "" } else { "s" }, f.channel_id, if f.enabled { "" } else { " (off)" }));
     }
     let intro = lines.is_empty().then_some("No forms yet. Add one with /form create.");
     Ok(reply::list(Tone::Config, "Forms", intro, &[(&format!("{} of {MAX_FORMS}", list.len()), lines)]))
@@ -177,6 +176,11 @@ pub async fn tickets_set_core(inv: &Invoker<'_>, enabled: Option<bool>, category
         s.tickets_log_channel = Some(l);
     }
     if let Some(r) = staff_roles {
+        // @everyone would show every ticket to everyone; managed (bot/integration) roles can't be members' staff roles.
+        let managed: Vec<i64> = inv.ctx.cache.guild(inv.guild_id).map_or(vec![], |g| g.roles.values().filter(|x| x.managed).map(|x| x.id.get() as i64).collect());
+        if r.iter().any(|x| *x == gid(inv) || managed.contains(x)) {
+            return refuse("@everyone and bot roles can't be ticket staff roles.");
+        }
         s.tickets_staff_roles = r;
     }
     if let Some(m) = max_open {
@@ -209,7 +213,8 @@ pub async fn tickets_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
         Some("Post the panel with /ticket panel."),
     );
     let lines: Vec<String> = open.iter().take(10).map(|t| format!("`#{}` <#{}> — {}", t.id, t.channel_id.unwrap_or(0), cut(t.subject.clone(), 60))).collect();
-    Ok(if lines.is_empty() { e } else { e.field(format!("Open ({})", open.len()), lines.join("\n"), false) })
+    let e = if lines.is_empty() { e } else { e.field(format!("Open ({})", open.len()), lines.join("\n"), false) };
+    Ok(if s.tickets_staff_roles.is_empty() { e.field("Heads up", "No staff roles are set, so only the member and administrators can see tickets. Pick the staff roles on the dashboard or with /ticket setup.", false) } else { e })
 }
 
 pub async fn ticket_panel_core(inv: &Invoker<'_>, channel: i64) -> Result<CreateEmbed, Error> {
@@ -253,6 +258,9 @@ pub async fn ticket_member_core(inv: &Invoker<'_>, channel: i64, user: UserId, a
     }
     if user.get() as i64 == t.user_id {
         return refuse("That's the person who opened the ticket.");
+    }
+    if user == inv.ctx.cache.current_user().id {
+        return refuse("I need access to this channel to close it.");
     }
     let ch = ChannelId::new(channel as u64);
     if add {
@@ -623,27 +631,25 @@ async fn l_delete(ctx: Context<'_>, #[description = "List"] #[autocomplete = "li
     reply::send(ctx, list_delete_core(&Invoker::from_poise(ctx)?, &name).await?).await
 }
 
-/// Tell others you're away.
-#[poise::command(slash_command, guild_only, subcommands("afk_off", "afk_enable"), rename = "afk")]
-pub async fn afk_root(ctx: Context<'_>, #[description = "Why you're away"] reason: Option<String>) -> Result<(), Error> {
-    reply::send(ctx, afk_set_core(&Invoker::from_poise(ctx)?, &reason.unwrap_or_default()).await?).await
-}
-
-/// Clear your AFK.
-#[poise::command(slash_command, guild_only, rename = "off")]
-async fn afk_off(ctx: Context<'_>) -> Result<(), Error> {
-    reply::send(ctx, afk_clear_core(&Invoker::from_poise(ctx)?).await?).await
-}
-
-/// Staff: turn AFK on or off for the server.
-#[poise::command(slash_command, guild_only, rename = "server", default_member_permissions = "MANAGE_GUILD")]
-async fn afk_enable(ctx: Context<'_>, #[description = "Allow AFK"] enabled: bool) -> Result<(), Error> {
-    reply::send(ctx, afk_enabled_core(&Invoker::from_poise(ctx)?, enabled).await?).await
+/// Tell others you're away, or come back.
+#[poise::command(slash_command, guild_only, rename = "afk")]
+pub async fn afk_root(ctx: Context<'_>, #[description = "Why you're away"] reason: Option<String>, #[description = "Clear your AFK instead"] clear: Option<bool>) -> Result<(), Error> {
+    let inv = Invoker::from_poise(ctx)?;
+    let e = if clear.unwrap_or(false) { afk_clear_core(&inv).await? } else { afk_set_core(&inv, &reason.unwrap_or_default()).await? };
+    reply::send(ctx, e).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_command_has_both_options_and_subcommands() {
+        // Discord (and poise) drop a command's own options when it has subcommands.
+        for c in [suggest(), suggestion(), form(), ticket(), list_root(), afk_root()] {
+            assert!(c.subcommands.is_empty() || c.parameters.is_empty(), "/{} has both", c.name);
+        }
+    }
 
     #[test]
     fn command_names() {

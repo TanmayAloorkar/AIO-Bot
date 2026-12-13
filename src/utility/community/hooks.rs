@@ -63,7 +63,7 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) {
         return;
     }
     let Some(c) = afk_cache(data).await else { return };
-    if !c.enabled || c.users.is_empty() {
+    if c.users.is_empty() {
         return;
     }
     let gid = data.home_guild.get() as i64;
@@ -83,6 +83,10 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) {
             Ok(None) => {}
             Err(e) => tracing::warn!("community: clearing AFK failed: {e}"),
         }
+    }
+    // Members already away still clear when they post even if staff switched AFK off; replies only while it's on.
+    if !c.enabled {
+        return;
     }
     let mentioned: Vec<i64> = msg.mentions.iter().map(|u| u.id.get() as i64).collect();
     let away = away_among(&mentioned, &c.users, author);
@@ -143,10 +147,12 @@ pub async fn create_ticket(ctx: &serenity::Context, data: &Data, guild: GuildId,
     let Some(id) = store::open_ticket(&data.db, g, user.get() as i64, subject.trim(), s.tickets_max_open).await? else {
         return Err(crate::UserError(format!("You already have {} open ticket{}. Close it first.", s.tickets_max_open, if s.tickets_max_open == 1 { "" } else { "s" })).into());
     };
+    let mut made: Option<ChannelId> = None;
     let built = async {
         let bot = ctx.cache.current_user().id;
         let create = CreateChannel::new(logic::ticket_channel_name(id)).kind(ChannelType::Text).category(ChannelId::new(category as u64)).topic(format!("Ticket #{id}: {}", crate::utility::roles::logic::cut(subject.trim().to_string(), 200))).permissions(logic::overwrites(guild, bot, user, &s.tickets_staff_roles));
         let ch = guild.create_channel(&ctx.http, create).await?;
+        made = Some(ch.id);
         store::set_ticket_channel(&data.db, id, ch.id.get() as i64).await?;
         let t = store::get_ticket(&data.db, id).await?.ok_or_else(|| crate::UserError("The ticket vanished.".into()))?;
         let (embed, rows) = logic::ticket_welcome(&t);
@@ -158,6 +164,10 @@ pub async fn create_ticket(ctx: &serenity::Context, data: &Data, guild: GuildId,
         Ok(ch) => Ok((id, ch)),
         Err(e) => {
             let _ = store::close_ticket(&data.db, id, 0, "could not be created").await;
+            if let Some(ch) = made {
+                // Don't leave a channel the member can see but no ticket owns.
+                let _ = ch.delete(&ctx.http).await;
+            }
             tracing::warn!("community: creating ticket channel failed: {e}");
             Err(crate::UserError("I couldn't create the ticket channel. Staff need to give me Manage Channels in the ticket category.".into()).into())
         }
@@ -200,7 +210,7 @@ pub async fn close_ticket_flow(ctx: &serenity::Context, data: &Data, t: &Ticket,
             }
         }
         lines.reverse();
-        let body = logic::transcript_text(&closed, &closer, &lines);
+        let body = logic::cap_bytes(logic::transcript_text(&closed, &closer, &lines), 7_000_000);
         let msg = CreateMessage::new().embed(logic::ticket_log_embed(&closed, &closer, lines.len())).add_file(CreateAttachment::bytes(body.into_bytes(), format!("{}.txt", logic::ticket_channel_name(closed.id)))).allowed_mentions(CreateAllowedMentions::new());
         if let Err(e) = ChannelId::new(log as u64).send_message(&ctx.http, msg).await {
             tracing::warn!("community: posting the transcript failed: {e}");
@@ -290,7 +300,7 @@ async fn fillable(data: &Data, id: i64, user: UserId) -> Result<Form, crate::Err
     if !f.enabled {
         return Err(crate::UserError("This form is turned off.".into()).into());
     }
-    if f.once && store::responses(&data.db, f.id, 500).await?.iter().any(|r| r.user_id == user.get() as i64) {
+    if f.once && store::has_responded(&data.db, f.id, user.get() as i64).await? {
         return Err(crate::UserError("You've already filled this form in.".into()).into());
     }
     Ok(f)

@@ -88,6 +88,19 @@ pub async fn create_suggestion(db: &PgPool, guild: i64, channel: i64, user: i64,
     sqlx::query_scalar("INSERT INTO suggestions (guild_id, channel_id, user_id, text) VALUES ($1,$2,$3,$4) RETURNING id").bind(guild).bind(channel).bind(user).bind(text).fetch_one(db).await
 }
 
+/// Creates a suggestion unless the member already has `max` undecided ones; atomic per member.
+pub async fn create_suggestion_limited(db: &PgPool, guild: i64, channel: i64, user: i64, text: &str, max: i64) -> sqlx::Result<Option<i64>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("sug-new:{guild}:{user}")).execute(&mut *tx).await?;
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM suggestions WHERE guild_id = $1 AND user_id = $2 AND status IN ('open', 'considered')").bind(guild).bind(user).fetch_one(&mut *tx).await?;
+    if n >= max {
+        return Ok(None);
+    }
+    let id = sqlx::query_scalar("INSERT INTO suggestions (guild_id, channel_id, user_id, text) VALUES ($1,$2,$3,$4) RETURNING id").bind(guild).bind(channel).bind(user).bind(text).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Some(id))
+}
+
 pub async fn set_suggestion_message(db: &PgPool, id: i64, message: i64) -> sqlx::Result<()> {
     sqlx::query("UPDATE suggestions SET message_id = $2 WHERE id = $1").bind(id).bind(message).execute(db).await?;
     Ok(())
@@ -134,7 +147,7 @@ pub async fn suggestion_counts(db: &PgPool, id: i64) -> sqlx::Result<(i64, i64)>
 pub async fn vote(db: &PgPool, id: i64, user: i64, vote: i16) -> sqlx::Result<Option<(i64, i64)>> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("sug:{id}:{user}")).execute(&mut *tx).await?;
-    let open: Option<bool> = sqlx::query_scalar("SELECT status IN ('open', 'considered') FROM suggestions WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?;
+    let open: Option<bool> = sqlx::query_scalar("SELECT status IN ('open', 'considered') FROM suggestions WHERE id = $1 FOR SHARE").bind(id).fetch_optional(&mut *tx).await?;
     if open != Some(true) {
         return Ok(None);
     }
@@ -272,6 +285,10 @@ pub async fn add_response(db: &PgPool, f: &Form, user: i64, answers: &[String]) 
 
 pub async fn responses(db: &PgPool, form: i64, limit: i64) -> sqlx::Result<Vec<FormResponse>> {
     sqlx::query_as("SELECT id, form_id, user_id, answers, created_at FROM form_responses WHERE form_id = $1 ORDER BY id DESC LIMIT $2").bind(form).bind(limit).fetch_all(db).await
+}
+
+pub async fn has_responded(db: &PgPool, form: i64, user: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM form_responses WHERE form_id = $1 AND user_id = $2)").bind(form).bind(user).fetch_one(db).await
 }
 
 pub async fn response_count(db: &PgPool, form: i64) -> sqlx::Result<i64> {
