@@ -90,9 +90,9 @@ fn rand_u32() -> u32 {
 #[allow(clippy::too_many_arguments)]
 pub async fn grant_xp(ctx: &serenity::Context, data: &Data, s: &RewardSettings, guild: GuildId, user: UserId, amount: i64, message: bool, here: Option<ChannelId>) -> Result<(), Error> {
     let (g, u) = (guild.get() as i64, user.get() as i64);
-    let (xp, _) = if message { store::award_xp(&data.db, g, u, amount).await? } else { store::add_bonus_xp(&data.db, g, u, amount).await? };
+    let (xp, stored) = if message { store::award_xp(&data.db, g, u, amount).await? } else { store::add_bonus_xp(&data.db, g, u, amount).await? };
     let level = logic::level_for(xp);
-    if level == 0 || !store::claim_level(&data.db, g, u, level).await? {
+    if level == 0 || level <= stored || !store::claim_level(&data.db, g, u, level).await? {
         return Ok(());
     }
     if s.levelup_enabled {
@@ -117,8 +117,8 @@ pub async fn role_grantable(ctx: &serenity::Context, guild: GuildId, role: i64) 
     ctx.cache.guild(guild).is_some_and(|g| g.roles.get(&RoleId::new(role as u64)).is_some_and(|r| !r.managed && r.id.get() != guild.get() && role_is_safe(r.permissions) && r.position < top))
 }
 
-/// Gives a member the milestone roles their level calls for and takes away the ones it doesn't (in "replace" mode, or after a level reset).
-/// Roles are re-checked for safety each time they are given.
+/// Gives a member the milestone roles their level calls for. Lower milestones are taken away only in "replace" mode, and all of them after a level reset.
+/// Roles are re-checked for safety each time they are given, and quarantined members get none.
 pub async fn sync_roles(ctx: &serenity::Context, data: &Data, s: &RewardSettings, guild: GuildId, user: UserId, level: i32) {
     let Ok(map) = store::level_roles(&data.db, guild.get() as i64).await else { return };
     if map.is_empty() {
@@ -126,6 +126,8 @@ pub async fn sync_roles(ctx: &serenity::Context, data: &Data, s: &RewardSettings
     }
     let Ok(member) = guild.member(ctx, user).await else { return };
     let (keep, drop) = logic::milestone_roles(&map, level, s.replace_roles);
+    // Quarantine strips roles; a milestone must not hand access back.
+    let keep = if quarantined(data, user).await { vec![] } else { keep };
     for r in keep {
         let id = RoleId::new(r as u64);
         if !member.roles.contains(&id) && role_grantable(ctx, guild, r).await {
@@ -283,8 +285,10 @@ pub async fn run_spotlight(ctx: &serenity::Context, data: &Data, s: &RewardSetti
     let head = logic::spotlight_embed(member.display_name(), &member.face(), value, &s.spotlight_metric, s.spotlight_days);
     let card = card(ctx, data, guild, user).await?;
     let m = CreateMessage::new().embeds(vec![head, card]).allowed_mentions(CreateAllowedMentions::new());
-    ChannelId::new(channel as u64).send_message(&ctx.http, m).await?;
+    let sent = ChannelId::new(channel as u64).send_message(&ctx.http, m).await;
+    // The period ends and the winner is remembered even when the post failed, so the next one doesn't count both periods.
     store::finish_period(&data.db, g, Some(winner)).await?;
+    sent?;
     Ok(Some((user, value)))
 }
 

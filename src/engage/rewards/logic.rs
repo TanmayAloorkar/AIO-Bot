@@ -138,17 +138,17 @@ pub fn can_earn(last: Option<DateTime<Utc>>, now: DateTime<Utc>, cooldown_secs: 
 
 // ---- Milestone roles ----
 
-/// The roles a member at `level` should hold, and the other milestone roles they should not.
-/// Stack: every milestone reached. Replace: only the highest one reached.
+/// The milestone roles a member at `level` should hold, and the ones to take away.
+/// Stack: every milestone reached, nothing taken away (a role may have been given another way). Replace: only the highest one
+/// reached, and the lower ones already passed are taken away. Level 0 (an XP reset) takes every milestone role away.
 pub fn milestone_roles(map: &[(i32, i64)], level: i32, replace: bool) -> (Vec<i64>, Vec<i64>) {
-    let reached: Vec<&(i32, i64)> = map.iter().filter(|(l, _)| *l <= level).collect();
-    let top = reached.iter().map(|(l, _)| *l).max();
+    let top = map.iter().map(|(l, _)| *l).filter(|l| *l <= level).max();
     let (mut keep, mut drop): (Vec<i64>, Vec<i64>) = (vec![], vec![]);
     for (l, r) in map {
-        let hold = *l <= level && (!replace || Some(*l) == top);
-        if hold {
+        let reached = *l <= level;
+        if reached && (!replace || Some(*l) == top) {
             keep.push(*r);
-        } else {
+        } else if level == 0 || (replace && reached) {
             drop.push(*r);
         }
     }
@@ -207,7 +207,7 @@ pub fn validate_badge(name: &str, emoji: &str) -> Result<(String, String), UserE
 
 /// Text that is shown plainly in an embed: no pings, no markdown headers or code.
 pub fn plain(t: &str) -> String {
-    t.replace('@', "@\u{200b}").replace('`', "'").replace('\n', " ")
+    t.replace('@', "@\u{200b}").replace('`', "'").replace('\n', " ").replace('[', "\\[").replace(']', "\\]")
 }
 
 pub fn parse_minutes(m: i64) -> Result<i64, UserError> {
@@ -361,6 +361,11 @@ fn local(now: DateTime<Utc>, offset_mins: i32) -> DateTime<Utc> {
     now + Span::minutes(offset_mins.into())
 }
 
+/// The server's date as the spotlight marker.
+pub fn today_key(now: DateTime<Utc>, offset_mins: i32) -> String {
+    local(now, offset_mins).format("%Y-%m-%d").to_string()
+}
+
 /// The marker (the server's date) when a spotlight is due: the hour has come and `days` have passed since the last one. The first one is due at once.
 pub fn spotlight_due(now: DateTime<Utc>, offset_mins: i32, hour: i32, days: i32, last: &str) -> Option<String> {
     let l = local(now, offset_mins);
@@ -455,12 +460,17 @@ mod tests {
     #[test]
     fn milestone_roles_stack_and_replace() {
         let map = [(5, 50), (10, 100), (25, 250)];
-        assert_eq!(milestone_roles(&map, 4, false), (vec![], vec![50, 100, 250]));
-        assert_eq!(milestone_roles(&map, 12, false), (vec![50, 100], vec![250]));
-        assert_eq!(milestone_roles(&map, 12, true), (vec![100], vec![50, 250]));
+        // stack never takes roles away (a role may have been given another way); only a reset (level 0) strips them all
+        assert_eq!(milestone_roles(&map, 4, false), (vec![], vec![]));
+        assert_eq!(milestone_roles(&map, 12, false), (vec![50, 100], vec![]));
+        assert_eq!(milestone_roles(&map, 0, false), (vec![], vec![50, 100, 250]));
+        // replace takes away only the lower milestones already passed, never ones not reached yet
+        assert_eq!(milestone_roles(&map, 12, true), (vec![100], vec![50]));
         assert_eq!(milestone_roles(&map, 99, true), (vec![250], vec![50, 100]));
+        assert_eq!(milestone_roles(&map, 4, true), (vec![], vec![]));
         // one role on two milestones is kept while either holds
         assert_eq!(milestone_roles(&[(5, 7), (10, 7)], 5, true), (vec![7], vec![]));
+        assert_eq!(milestone_roles(&[(5, 7), (10, 7)], 12, true), (vec![7], vec![]));
         assert_eq!(milestone_roles(&[], 5, false), (vec![], vec![]));
     }
 
@@ -489,6 +499,7 @@ mod tests {
     #[test]
     fn profile_text_never_pings() {
         assert_eq!(plain("hi @everyone `x`\nnext"), "hi @\u{200b}everyone 'x' next");
+        assert_eq!(plain("[free nitro](https://evil.example)"), "\\[free nitro\\](https://evil.example)", "no masked links");
     }
 
     #[test]
@@ -514,6 +525,15 @@ mod tests {
         // a garbled marker counts as never
         assert!(spotlight_due(at(2026, 12, 13, 12), 0, 12, 7, "junk").is_some());
         assert_eq!(spotlight_next_text(at(2026, 12, 13, 13), 0, 12, 7, "2026-12-13"), "Sun 20 Dec 12:00");
+    }
+
+    #[test]
+    fn running_the_spotlight_early_marks_today() {
+        let now = at(2026, 12, 13, 23);
+        assert_eq!(today_key(now, 0), "2026-12-13");
+        assert_eq!(today_key(now, 120), "2026-12-14");
+        // once marked, the scheduled run does not fire again within the period
+        assert_eq!(spotlight_due(at(2026, 12, 14, 13), 0, 12, 7, &today_key(now, 0)), None);
     }
 
     #[test]

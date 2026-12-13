@@ -395,6 +395,7 @@ pub async fn event_list_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
 // ---- Spotlight ----
 
 pub async fn spotlight_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, channel: Option<i64>, days: Option<i64>, metric: Option<&str>, hour: Option<i64>) -> Result<CreateEmbed, Error> {
+    let was_on = store::settings(&inv.data.db, gid(inv)).await?.spotlight_enabled;
     let s = change(inv, |s| {
         let (d, h) = (days.unwrap_or(s.spotlight_days.into()), hour.unwrap_or(s.spotlight_hour.into()));
         let m = metric.unwrap_or(&s.spotlight_metric).to_string();
@@ -412,6 +413,10 @@ pub async fn spotlight_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, chan
         Ok(())
     })
     .await?;
+    // Switching it on starts a fresh period, so months of old XP don't decide the first spotlight.
+    if !was_on && s.spotlight_enabled {
+        store::finish_period(&inv.data.db, gid(inv), None).await?;
+    }
     Ok(spotlight_embed_of(&s))
 }
 
@@ -432,6 +437,11 @@ pub async fn spotlight_view_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error
 pub async fn spotlight_now_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
     let s = store::settings(&inv.data.db, gid(inv)).await?;
+    // Marked first, like the scheduled run, so the schedule doesn't post a second one and a double press can't either.
+    let offset = crate::utility::schedule::store::settings(&inv.data.db, gid(inv)).await.map(|x| x.utc_offset_mins).unwrap_or(0);
+    if !store::claim_spotlight(&inv.data.db, gid(inv), &logic::today_key(Utc::now(), offset)).await? {
+        return refuse("A spotlight already ran today.");
+    }
     match hooks::run_spotlight(inv.ctx, inv.data, &s).await? {
         Some((u, v)) => Ok(reply::done(Tone::Panel, "Spotlight posted", &[("Member", format!("<@{u}>")), ("Earned", v.to_string())], Some("A new period has started."))),
         None => refuse("Nobody has earned anything in this period yet, or the winner left the server."),
