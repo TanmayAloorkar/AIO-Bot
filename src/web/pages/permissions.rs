@@ -98,10 +98,13 @@ pub fn plan_overrides(ticks: &HashMap<CommandKey, Vec<i64>>, mod_roles: &[i64], 
         .collect()
 }
 
-/// Roles a member could pick: not @everyone, not managed by an integration, highest first.
+/// Roles a member could pick: not @everyone, not managed by an integration, below the bot's top role, highest first.
 pub fn pickable_roles(staff: &Staff) -> Vec<(i64, String)> {
     let Some(g) = staff.bot.ctx.cache.guild(staff.bot.data.home_guild) else { return vec![] };
-    let mut v: Vec<_> = g.roles.values().filter(|r| r.id.get() != g.id.get() && !r.managed).map(|r| (r.position, r.id.get() as i64, r.name.to_string())).collect();
+    let me = staff.bot.ctx.cache.current_user().id;
+    // Bot not in the member cache: keep every role; the cores still refuse roles above it.
+    let top = g.members.get(&me).map_or(u16::MAX, |m| m.roles.iter().filter_map(|r| g.roles.get(r)).map(|r| r.position).max().unwrap_or(0));
+    let mut v: Vec<_> = g.roles.values().filter(|r| r.id.get() != g.id.get() && !r.managed && r.position < top).map(|r| (r.position, r.id.get() as i64, r.name.to_string())).collect();
     v.sort_by_key(|r| std::cmp::Reverse(r.0));
     v.into_iter().map(|(_, id, n)| (id, n)).collect()
 }
