@@ -106,6 +106,7 @@ pub async fn event_handler(
             crate::utility::community::hooks::handle(ctx, data, interaction).await;
             crate::utility::voice::hooks::handle(ctx, data, interaction).await;
             crate::engage::community::hooks::handle(ctx, data, interaction).await;
+            crate::engage::panel::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
         serenity::FullEvent::ReactionAdd { add_reaction } => {
