@@ -57,15 +57,37 @@ pub fn room_overwrites(creator: &[PermissionOverwrite], owner: UserId) -> Vec<Pe
     v
 }
 
-/// The @everyone overwrite after locking (nobody new can connect) or unlocking a room, keeping its other bits.
-pub fn set_connect(current: Option<&PermissionOverwrite>, guild: GuildId, locked: bool) -> PermissionOverwrite {
-    let (mut allow, mut deny) = current.map_or((Permissions::empty(), Permissions::empty()), |o| (o.allow, o.deny));
-    allow.remove(Permissions::CONNECT);
-    deny.remove(Permissions::CONNECT);
-    if locked {
-        deny.insert(Permissions::CONNECT);
+/// The role overwrites that change when a room is locked (nobody new can connect: @everyone is denied and role allows of Connect are
+/// taken away) or unlocked (the Connect allows the creator channel gave roles come back). Only the Connect bit is touched.
+pub fn lock_changes(current: &[PermissionOverwrite], creator: &[PermissionOverwrite], guild: GuildId, locked: bool) -> Vec<PermissionOverwrite> {
+    let everyone = PermissionOverwriteType::Role(guild.get().into());
+    let mut out = vec![];
+    for o in current.iter().filter(|o| matches!(o.kind, PermissionOverwriteType::Role(_))) {
+        let mut n = o.clone();
+        if o.kind == everyone {
+            n.allow.remove(Permissions::CONNECT);
+            n.deny.remove(Permissions::CONNECT);
+            if locked {
+                n.deny.insert(Permissions::CONNECT);
+            }
+        } else if locked {
+            n.allow.remove(Permissions::CONNECT);
+        } else if creator.iter().any(|c| c.kind == o.kind && c.allow.contains(Permissions::CONNECT)) {
+            n.allow.insert(Permissions::CONNECT);
+        }
+        if n != *o {
+            out.push(n);
+        }
     }
-    PermissionOverwrite { allow, deny, kind: PermissionOverwriteType::Role(guild.get().into()) }
+    if locked && !current.iter().any(|o| o.kind == everyone) {
+        out.push(PermissionOverwrite { allow: Permissions::empty(), deny: Permissions::CONNECT, kind: everyone });
+    }
+    out
+}
+
+/// Discord allows two renames per channel per ten minutes (limit edits share the budget); `ages` is how long ago each recent edit was.
+pub fn edits_allowed(ages: &[Duration]) -> bool {
+    ages.iter().filter(|a| **a < Duration::from_secs(600)).count() < 2
 }
 
 /// Whether a member may start another room (`since` is the time since their last one).
@@ -297,6 +319,8 @@ pub fn chosen(p: &Plan, sel: Selection, cap: usize) -> Chosen {
         c.channels = p.channels[..take(p.channels.len())].to_vec();
     }
     c.left = all - c.total();
+    // Each new role lands at the bottom, so the highest goes first and the saved order comes out right.
+    c.roles.reverse();
     c
 }
 
@@ -435,15 +459,23 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+fn with_more(lines: &[String], max: usize) -> String {
+    let mut t = lines.iter().take(max).cloned().collect::<Vec<_>>().join("\n");
+    if lines.len() > max {
+        t.push_str(&format!("\n…and {} more", lines.len() - max));
+    }
+    t
+}
+
 pub fn result_embed(name: &str, outcomes: &[Outcome], left: usize) -> CreateEmbed {
     let made: Vec<String> = outcomes.iter().filter(|o| o.error.is_none()).map(|o| format!("{} `{}`", o.kind, cut(o.name.clone(), 60))).collect();
     let failed: Vec<String> = outcomes.iter().filter_map(|o| o.error.as_ref().map(|e| format!("{} `{}` — {}", o.kind, cut(o.name.clone(), 60), cut(e.clone(), 120)))).collect();
     let mut groups: Vec<(&str, Vec<String>)> = vec![];
     if !made.is_empty() {
-        groups.push(("Created", made.chunks(40).map(|c| c.join("\n")).take(1).collect()));
+        groups.push(("Created", vec![with_more(&made, 40)]));
     }
     if !failed.is_empty() {
-        groups.push(("Skipped", failed.chunks(20).map(|c| c.join("\n")).take(1).collect()));
+        groups.push(("Skipped", vec![with_more(&failed, 12)]));
     }
     let intro = if left > 0 { format!("{left} more are still missing. Run /backup restore again for the rest.") } else { "Done. Nothing that existed was changed.".to_string() };
     crate::reply::list(Tone::Config, &format!("💾 Restored: {name}"), Some(&intro), &groups)
@@ -483,14 +515,40 @@ mod tests {
         assert!(!owner_permissions().contains(Permissions::MANAGE_ROLES) && !owner_permissions().contains(Permissions::MOVE_MEMBERS));
     }
 
+    fn role_ov(id: u64, allow: Permissions, deny: Permissions) -> PermissionOverwrite {
+        PermissionOverwrite { allow, deny, kind: PermissionOverwriteType::Role(id.into()) }
+    }
+
     #[test]
-    fn lock_only_touches_connect() {
-        let cur = PermissionOverwrite { allow: Permissions::SPEAK | Permissions::CONNECT, deny: Permissions::STREAM, kind: PermissionOverwriteType::Role(5.into()) };
-        let locked = set_connect(Some(&cur), GuildId::new(5), true);
-        assert!(locked.deny.contains(Permissions::CONNECT | Permissions::STREAM) && locked.allow == Permissions::SPEAK);
-        let open = set_connect(Some(&locked), GuildId::new(5), false);
-        assert_eq!((open.allow, open.deny), (Permissions::SPEAK, Permissions::STREAM));
-        assert_eq!(set_connect(None, GuildId::new(5), true).deny, Permissions::CONNECT);
+    fn lock_stops_role_allows_too_and_unlock_restores_them() {
+        let creator = vec![role_ov(5, Permissions::empty(), Permissions::VIEW_CHANNEL), role_ov(9, Permissions::VIEW_CHANNEL | Permissions::CONNECT, Permissions::empty())];
+        let room = creator.clone();
+        let locked = lock_changes(&room, &creator, GuildId::new(5), true);
+        let ev = locked.iter().find(|o| o.kind == PermissionOverwriteType::Role(5.into())).unwrap();
+        assert!(ev.deny.contains(Permissions::CONNECT | Permissions::VIEW_CHANNEL));
+        let verified = locked.iter().find(|o| o.kind == PermissionOverwriteType::Role(9.into())).unwrap();
+        assert_eq!(verified.allow, Permissions::VIEW_CHANNEL, "only the Connect bit goes");
+        let after: Vec<PermissionOverwrite> = vec![ev.clone(), verified.clone()];
+        let open = lock_changes(&after, &creator, GuildId::new(5), false);
+        let ev2 = open.iter().find(|o| o.kind == PermissionOverwriteType::Role(5.into())).unwrap();
+        assert_eq!(ev2.deny, Permissions::VIEW_CHANNEL);
+        assert!(open.iter().find(|o| o.kind == PermissionOverwriteType::Role(9.into())).unwrap().allow.contains(Permissions::CONNECT));
+        assert_eq!(lock_changes(&[], &[], GuildId::new(5), true)[0].deny, Permissions::CONNECT, "adds @everyone when the room has none");
+        assert!(lock_changes(&room, &creator, GuildId::new(5), false).is_empty(), "unlocking an open room changes nothing");
+    }
+
+    #[test]
+    fn renames_and_limits_share_a_two_per_ten_minutes_budget() {
+        assert!(edits_allowed(&[]) && edits_allowed(&[Duration::from_secs(5)]));
+        assert!(!edits_allowed(&[Duration::from_secs(5), Duration::from_secs(60)]));
+        assert!(edits_allowed(&[Duration::from_secs(5), Duration::from_secs(700)]));
+    }
+
+    #[test]
+    fn roles_are_created_highest_first_so_the_order_survives() {
+        let p = Plan { roles: vec![role("low"), role("mid"), role("high")], ..Default::default() };
+        let c = chosen(&p, Selection::default().toggle(Piece::Roles), 100);
+        assert_eq!(c.roles.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["high", "mid", "low"]);
     }
 
     #[test]
@@ -595,5 +653,8 @@ mod tests {
         assert_eq!(v["fields"].as_array().unwrap().len(), 2);
         assert!(v["description"].as_str().unwrap().contains("3 more"));
         assert!(serde_json::to_value(result_embed("w", &[], 0)).unwrap()["fields"].is_null());
+        let many: Vec<Outcome> = (0..60).map(|i| Outcome { kind: "channel", name: format!("c{i}"), error: None }).collect();
+        let v = serde_json::to_value(result_embed("w", &many, 0)).unwrap();
+        assert!(v["fields"][0]["value"].as_str().unwrap().ends_with("…and 20 more"));
     }
 }

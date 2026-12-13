@@ -4,8 +4,6 @@ use crate::changes::{channels, diff, record, Audited, ChangeBy};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-pub const MAX_BACKUP_BYTES: usize = 1_000_000;
-
 // ---- Creators and rooms ----
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]

@@ -9,6 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 static RECENT: LazyLock<Mutex<HashMap<u64, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static EDITS: LazyLock<Mutex<HashMap<u64, Vec<Instant>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_SWEEP: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// People in a voice channel now (`usize::MAX` when the server isn't cached, so nothing gets deleted by mistake).
@@ -19,6 +20,19 @@ fn occupants(ctx: &serenity::Context, guild: GuildId, channel: ChannelId) -> usi
 /// The voice channel a member is in right now.
 pub fn voice_channel_of(ctx: &serenity::Context, guild: GuildId, user: UserId) -> Option<ChannelId> {
     ctx.cache.guild(guild)?.voice_states.get(&user)?.channel_id
+}
+
+/// Counts a rename or limit change of a room against Discord's budget; false when it would have to wait.
+pub fn edit_budget(channel: ChannelId) -> bool {
+    let mut m = EDITS.lock().unwrap_or_else(|e| e.into_inner());
+    let list = m.entry(channel.get()).or_default();
+    list.retain(|t| t.elapsed() < Duration::from_secs(600));
+    let ages: Vec<Duration> = list.iter().map(Instant::elapsed).collect();
+    if !logic::edits_allowed(&ages) {
+        return false;
+    }
+    list.push(Instant::now());
+    true
 }
 
 fn start_ok(user: u64) -> bool {
@@ -147,5 +161,8 @@ pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &serenity
     let Some(bk) = logic::Bk::parse(&ci.data.custom_id) else { return };
     if let Err(e) = super::restore::on_component(ctx, data, ci, bk).await {
         tracing::warn!("voice: restore button failed: {e}");
+        // Answer anyway so Discord doesn't show "This interaction failed" (a no-op if the button was already answered).
+        let r = serenity::CreateInteractionResponse::UpdateMessage(serenity::CreateInteractionResponseMessage::new().embed(crate::reply::refused("Something went wrong. Nothing was changed. Run /backup restore again.", false)).components(vec![]));
+        let _ = ci.create_response(&ctx.http, r).await;
     }
 }

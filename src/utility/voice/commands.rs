@@ -77,6 +77,9 @@ pub async fn room_core(inv: &Invoker<'_>, act: RoomAct) -> Result<CreateEmbed, E
     if room.owner_id != inv.user.id.get() as i64 {
         return refuse("Only the room's owner can change it.");
     }
+    if matches!(act, RoomAct::Name(_) | RoomAct::Limit(_)) && !hooks::edit_budget(ch) {
+        return refuse("Discord only allows two renames or limit changes per room every 10 minutes. Try again in a bit.");
+    }
     match act {
         RoomAct::Name(n) => {
             let n = n.trim().to_string();
@@ -93,8 +96,13 @@ pub async fn room_core(inv: &Invoker<'_>, act: RoomAct) -> Result<CreateEmbed, E
         }
         RoomAct::Lock | RoomAct::Unlock => {
             let lock = act == RoomAct::Lock;
-            let current = inv.ctx.cache.guild(inv.guild_id).and_then(|g| g.channels.get(&ch).and_then(|c| c.permission_overwrites.iter().find(|o| o.kind == serenity::PermissionOverwriteType::Role(inv.guild_id.get().into())).cloned()));
-            ch.create_permission(&inv.ctx.http, logic::set_connect(current.as_ref(), inv.guild_id, lock)).await?;
+            let (current, creator) = inv.ctx.cache.guild(inv.guild_id).map_or_else(Default::default, |g| {
+                let ov = |id: i64| g.channels.get(&ChannelId::new(id as u64)).map(|c| c.permission_overwrites.clone()).unwrap_or_default();
+                (ov(ch.get() as i64), ov(room.creator_id))
+            });
+            for o in logic::lock_changes(&current, &creator, inv.guild_id, lock) {
+                ch.create_permission(&inv.ctx.http, o).await?;
+            }
             Ok(reply::done(Tone::Channels, if lock { "Room locked" } else { "Room unlocked" }, &[], Some(if lock { "People who are already in can stay; nobody new can join." } else { "Anyone who can see the room can join again." })))
         }
     }
