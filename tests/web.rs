@@ -185,3 +185,16 @@ async fn callback_needs_state_from_this_browser(pool: PgPool) {
     assert_eq!(r.status(), 503);
     assert!(r.headers()["set-cookie"].to_str().unwrap().contains("Max-Age=0"), "binding cookie cleared");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn moderation_pages_need_sign_in(pool: PgPool) {
+    let base = serve(WebState { cfg: Arc::new(cfg()), db: pool, bot: None }).await;
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    for p in ["/cases", "/safety", "/automod?tab=rules&rule=fast", "/protection?tab=nuke", "/staff"] {
+        let r = client.get(format!("{base}{p}")).send().await.unwrap();
+        assert_eq!(r.status(), 303, "GET {p}");
+        assert_eq!(r.headers()["location"], "/login", "GET {p}");
+        let r = client.post(format!("{base}{p}")).form(&[("csrf", "x"), ("fp", "x")]).send().await.unwrap();
+        assert!(r.status() == 303 || r.status() == 403, "POST {p}: {}", r.status());
+    }
+}
