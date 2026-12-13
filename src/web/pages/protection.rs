@@ -212,8 +212,10 @@ impl TabbedPage for Protection {
                 }
                 let trusted = store::trusted(&state.db, gid).await?;
                 let names = Names::of(staff);
+                let users: Vec<(i64, String)> = names.users.iter().map(|(i, n)| (*i, n.clone())).collect();
+                let roles = pickable_roles(staff);
                 for (kind, key) in [(TrustKind::User, "tu"), (TrustKind::Role, "tr")] {
-                    let (old, new) = (sorted_ids(&trusted, kind), picked(form, key));
+                    let (old, new) = (sorted_ids(&trusted, kind), picked(form, key, if kind == TrustKind::Role { &roles } else { &users }, &sorted_ids(&trusted, kind)));
                     for id in new.iter().filter(|i| !old.contains(i)).map(|i| (*i, true)).chain(old.iter().filter(|i| !new.contains(i)).map(|i| (*i, false))) {
                         let _ = core::trust_core(inv, kind, id.0, id.1).await?;
                         let who = if kind == TrustKind::Role { names.role(id.0) } else { format!("@{}", names.user(id.0)) };

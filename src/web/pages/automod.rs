@@ -172,12 +172,12 @@ impl TabbedPage for AutoMod {
                     v.sort_unstable();
                     v
                 };
-                let ir = picked(form, "ir");
+                let ir = picked(form, "ir", &pickable_roles(staff), &c.ignored_roles);
                 if ir != sorted(&c.ignored_roles) {
                     let _ = core::ignore_set_core(inv, k, Targets::Roles(ir.clone())).await?;
                     done.push(format!("{}: ignored roles {}", k.label(), if ir.is_empty() { "none".into() } else { ir.iter().map(|r| n.role(*r)).collect::<Vec<_>>().join(", ") }));
                 }
-                let ic = picked(form, "ic");
+                let ic = picked(form, "ic", &text_channels(staff), &c.ignored_channels);
                 if ic != sorted(&c.ignored_channels) {
                     let _ = core::ignore_set_core(inv, k, Targets::Channels(ic.clone())).await?;
                     done.push(format!("{}: ignored channels changed", k.label()));

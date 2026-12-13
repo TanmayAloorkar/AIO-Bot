@@ -78,17 +78,18 @@ impl TabbedPage for StaffPage {
     async fn save(staff: &Staff, state: &WebState, inv: &Invoker<'_>, tab: &'static str, _q: &Fields, form: &Fields, done: &mut Vec<String>) -> Result<(), crate::Error> {
         let s = store::get_settings(&state.db, staff.bot.data.home_guild.get() as i64).await?;
         let n = Names::of(staff);
+        let (chans, cats, roles, low) = (text_channels(staff), categories(staff), pickable_roles(staff), assignable_roles(staff));
         let chan = |id: Option<i64>| id.map_or("not set".into(), |c| n.channels.get(&c).map_or_else(|| "#deleted".into(), |x| format!("#{x}")));
         match tab {
             "mail" => {
-                for (key, name, cur, what) in [(SettingKey::ModmailChannel, "mc", s.modmail_channel, "Modmail inbox"), (SettingKey::TicketCategory, "tc", s.ticket_category, "Ticket category")] {
-                    let new = chosen(form, name);
+                for (key, name, cur, what, list) in [(SettingKey::ModmailChannel, "mc", s.modmail_channel, "Modmail inbox", &chans), (SettingKey::TicketCategory, "tc", s.ticket_category, "Ticket category", &cats)] {
+                    let new = chosen(form, name, list, cur);
                     if new != cur {
                         let _ = core::set_channel(inv, key, new).await?;
                         done.push(format!("{what}: {}", chan(new)));
                     }
                 }
-                let mr = picked(form, "mr");
+                let mr = picked(form, "mr", &roles, &s.modmail_roles);
                 if mr != sorted(&s.modmail_roles) {
                     let _ = core::set_roles(inv, SettingKey::ModmailRoles, if mr.is_empty() { RoleChange::Clear } else { RoleChange::Set(mr.clone()) }).await?;
                     done.push(format!("Modmail roles: {}", roles_text(&mr, &n)));
@@ -105,17 +106,17 @@ impl TabbedPage for StaffPage {
                 }
             }
             _ => {
-                let sc = chosen(form, "sc");
+                let sc = chosen(form, "sc", &chans, s.staff_channel);
                 if sc != s.staff_channel {
                     let _ = core::set_channel(inv, SettingKey::StaffChannel, sc).await?;
                     done.push(format!("Staff channel: {}", chan(sc)));
                 }
-                let sub = picked(form, "sub");
+                let sub = picked(form, "sub", &roles, &s.substaff_roles);
                 if sub != sorted(&s.substaff_roles) {
                     let _ = core::set_roles(inv, SettingKey::SubstaffRoles, if sub.is_empty() { RoleChange::Clear } else { RoleChange::Set(sub.clone()) }).await?;
                     done.push(format!("Sub-staff roles: {}", roles_text(&sub, &n)));
                 }
-                let sr = chosen(form, "sr");
+                let sr = chosen(form, "sr", &low, s.standby_role);
                 if sr != s.standby_role {
                     let _ = core::set_standby_role(inv, sr).await?;
                     done.push(format!("Standby role: {}", sr.map_or("not set".into(), |r| n.role(r))));

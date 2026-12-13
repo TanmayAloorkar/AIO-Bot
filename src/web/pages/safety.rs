@@ -114,14 +114,15 @@ impl TabbedPage for Safety {
         let gid = staff.bot.data.home_guild.get() as i64;
         let s = store::get_settings(&state.db, gid).await?;
         let n = Names::of(staff);
+        let (chans, roles, low) = (text_channels(staff), pickable_roles(staff), assignable_roles(staff));
         let txt = |k: &str| form.get(k).map_or("", |v| v.trim()).replace("\r\n", "\n");
         match tab {
             "verify" => {
-                if let Some(c) = chosen(form, "channel").filter(|c| Some(*c) != s.verify_channel_id) {
+                if let Some(c) = chosen(form, "channel", &chans, s.verify_channel_id).filter(|c| Some(*c) != s.verify_channel_id) {
                     let _ = verify::set_channel_core(inv, ChannelId::new(c as u64)).await?;
                     done.push(format!("Verify channel: {}", names_of(&[c], &n, false)));
                 }
-                let roles = picked(form, "vroles");
+                let roles = picked(form, "vroles", &low, &s.verify_roles);
                 if roles != sorted(&s.verify_roles) {
                     let op = if roles.is_empty() { verify::RoleOp::Clear } else { verify::RoleOp::Set(roles.iter().map(|r| RoleId::new(*r as u64)).collect()) };
                     let _ = verify::set_roles_core(inv, op).await?;
@@ -155,11 +156,11 @@ impl TabbedPage for Safety {
                 }
             }
             "quar" => {
-                if let Some(r) = chosen(form, "role").filter(|r| Some(*r) != s.quarantine_role_id) {
+                if let Some(r) = chosen(form, "role", &low, s.quarantine_role_id).filter(|r| Some(*r) != s.quarantine_role_id) {
                     let _ = quar::set_role_core(inv, RoleId::new(r as u64)).await?;
                     done.push(format!("Quarantine role: {}", n.role(r)));
                 }
-                if let Some(c) = chosen(form, "review").filter(|c| Some(*c) != s.review_channel_id) {
+                if let Some(c) = chosen(form, "review", &chans, s.review_channel_id).filter(|c| Some(*c) != s.review_channel_id) {
                     let _ = quar::set_review_channel_core(inv, ChannelId::new(c as u64)).await?;
                     done.push(format!("Review channel: {}", names_of(&[c], &n, false)));
                 }
@@ -169,14 +170,14 @@ impl TabbedPage for Safety {
                     done.push(format!("Deny does: {deny}"));
                 }
                 let g = crate::settings::get_or_create(&state.db, gid).await?;
-                let prot = picked(form, "prot");
+                let prot = picked(form, "prot", &roles, &g.protected_roles);
                 if prot != sorted(&g.protected_roles) {
                     let _ = cfg::set_role_list(inv, RoleList::Protected, prot.iter().map(|r| RoleId::new(*r as u64)).collect()).await?;
                     done.push(format!("Protected roles: {}", names_of(&prot, &n, true)));
                 }
             }
             _ => {
-                let chans = picked(form, "lch");
+                let chans = picked(form, "lch", &chans, &s.lockdown_channels);
                 if chans != sorted(&s.lockdown_channels) {
                     let _ = lockdown::set_channels_core(inv, &chans.iter().map(|c| ChannelId::new(*c as u64)).collect::<Vec<_>>()).await?;
                     done.push(format!("Lockdown channels: {}", names_of(&chans, &n, false)));

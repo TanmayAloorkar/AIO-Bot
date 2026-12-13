@@ -177,9 +177,10 @@ impl TabbedPage for Cases {
         match tab {
             "logs" => {
                 let set = logging::list(db, gid).await?;
+                let chans = text_channels(staff);
                 for c in LogCategory::ALL {
                     let cur = set.iter().find(|(s, _)| *s == c).map(|(_, id)| *id);
-                    let new = chosen(form, c.as_str());
+                    let new = chosen(form, c.as_str(), &chans, cur);
                     if new != cur {
                         let _ = core::set_log_channel(inv, Some(c), new.map(|x| ChannelId::new(x as u64))).await?;
                         done.push(format!("{} log: {}", cat_label(c), chan_name(&names, new)));

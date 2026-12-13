@@ -90,12 +90,15 @@ pub fn picker(name: &str, all: &[(i64, String)], chosen: &[i64], sigil: &str) ->
 }
 
 /// Ids picked with [`picker`]: ticked chips plus the add select's value. Sorted, no repeats.
-pub fn picked(form: &HashMap<String, String>, name: &str) -> Vec<i64> {
+/// Only ids the page offered (`allowed`) or already saved (`cur`) count, so a crafted form
+/// can't point a setting at another server's channel or role.
+pub fn picked(form: &HashMap<String, String>, name: &str, allowed: &[(i64, String)], cur: &[i64]) -> Vec<i64> {
     let prefix = format!("{name}:");
     let mut v: Vec<i64> = form.keys().filter_map(|k| k.strip_prefix(&prefix)?.parse().ok()).collect();
     if let Some(x) = form.get(name).and_then(|x| x.parse().ok()) {
         v.push(x);
     }
+    v.retain(|x| cur.contains(x) || allowed.iter().any(|(i, _)| i == x));
     v.sort_unstable();
     v.dedup();
     v
@@ -146,9 +149,16 @@ pub fn channel_select(id: &str, name: &str, all: &[(i64, String)], cur: Option<i
     select(id, name, &opts, &cur.map_or(String::new(), |c| c.to_string()))
 }
 
-/// The id chosen in a [`channel_select`], `None` for "not set".
-pub fn chosen(form: &HashMap<String, String>, name: &str) -> Option<i64> {
-    form.get(name).and_then(|v| v.parse().ok())
+/// The id chosen in a [`channel_select`], `None` for "not set". An id the page did not offer
+/// (and is not the saved one) leaves the setting as it is.
+pub fn chosen(form: &HashMap<String, String>, name: &str, allowed: &[(i64, String)], cur: Option<i64>) -> Option<i64> {
+    match form.get(name).map(String::as_str) {
+        None | Some("") => None,
+        Some(v) => match v.parse::<i64>() {
+            Ok(id) if Some(id) == cur || allowed.iter().any(|(i, _)| *i == id) => Some(id),
+            _ => cur,
+        },
+    }
 }
 
 
@@ -178,7 +188,18 @@ mod tests {
     #[test]
     fn picked_merges_chips_and_select() {
         let f: HashMap<String, String> = [("r:5", "1"), ("r:3", "1"), ("r", "7"), ("r:x", "1"), ("rr:9", "1")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        assert_eq!(picked(&f, "r"), vec![3, 5, 7]);
+        let all: Vec<(i64, String)> = [3, 5, 7].iter().map(|i| (*i, String::new())).collect();
+        assert_eq!(picked(&f, "r", &all, &[]), vec![3, 5, 7]);
+    }
+
+    #[test]
+    fn picks_outside_the_offered_list_are_ignored() {
+        let f: HashMap<String, String> = [("r:5", "1"), ("r:99", "1"), ("r:8", "1"), ("c", "99")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let all = vec![(5, "a".to_string())];
+        // 99 is not offered (another server's channel); 8 is not offered but already saved, so it stays.
+        assert_eq!(picked(&f, "r", &all, &[8]), vec![5, 8]);
+        assert_eq!(chosen(&f, "c", &all, Some(5)), Some(5));
+        assert_eq!(chosen(&f, "c", &all, None), None);
     }
 
     #[test]
