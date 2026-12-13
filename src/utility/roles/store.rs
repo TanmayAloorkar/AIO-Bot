@@ -74,6 +74,9 @@ fn role_list(r: &[MenuRole]) -> String {
 pub async fn save_menu(db: &PgPool, m: &Menu, rs: &[MenuRole], by: &ChangeBy) -> sqlx::Result<i64> {
     let mut tx = db.begin().await?;
     let old: Option<Menu> = if m.id == 0 { None } else { sqlx::query_as(&format!("SELECT {MENU_COLS} FROM role_menus WHERE id = $1 AND guild_id = $2 FOR UPDATE")).bind(m.id).bind(m.guild_id).fetch_optional(&mut *tx).await? };
+    if m.id != 0 && old.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let (id, old_roles) = match &old {
         Some(o) => {
             sqlx::query("UPDATE role_menus SET name=$2, kind=$3, mode=$4, channel_id=$5, title=$6, text=$7 WHERE id=$1")
@@ -117,6 +120,11 @@ pub async fn save_menu(db: &PgPool, m: &Menu, rs: &[MenuRole], by: &ChangeBy) ->
     record(&mut tx, m.guild_id, by, Menu::AREA, &rows).await?;
     tx.commit().await?;
     Ok(id)
+}
+
+pub async fn clear_menu_message(db: &PgPool, id: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE role_menus SET message_id = NULL WHERE id = $1").bind(id).execute(db).await?;
+    Ok(())
 }
 
 pub async fn set_menu_message(db: &PgPool, id: i64, message: i64) -> sqlx::Result<()> {
@@ -194,6 +202,9 @@ pub async fn response_by_trigger(db: &PgPool, guild: i64, kind: &str, trigger: &
 pub async fn save_response(db: &PgPool, r: &Response, by: &ChangeBy) -> sqlx::Result<i64> {
     let mut tx = db.begin().await?;
     let old: Option<Response> = if r.id == 0 { None } else { sqlx::query_as(&format!("SELECT {RESP_COLS} FROM responses WHERE id = $1 AND guild_id = $2 FOR UPDATE")).bind(r.id).bind(r.guild_id).fetch_optional(&mut *tx).await? };
+    if r.id != 0 && old.is_none() {
+        return Err(sqlx::Error::RowNotFound);
+    }
     let id = match &old {
         Some(o) => {
             sqlx::query(

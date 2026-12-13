@@ -42,6 +42,11 @@ fn excerpt(t: &str) -> String {
     esc(&if t.chars().count() > 60 { format!("{short}…") } else { short })
 }
 
+/// The label of a role's emoji field. Role names are chosen by anyone with Manage Roles, so they are escaped.
+pub fn emoji_label(role: &str) -> String {
+    format!("Emoji for @{}", esc(role))
+}
+
 fn hidden(id: i64) -> String {
     format!(r#"<input type="hidden" name="id" value="{id}">"#)
 }
@@ -97,7 +102,7 @@ impl TabbedPage for RolesPage {
                     None => (Menu { id: 0, guild_id: gid, name: String::new(), kind: "buttons".into(), mode: "any".into(), channel_id: None, message_id: None, title: String::new(), text: String::new() }, vec![]),
                 };
                 let ids: Vec<i64> = roles.iter().map(|r| r.role_id).collect();
-                let emoji: String = roles.iter().map(|r| field(&format!("em{}", r.role_id), &format!("Emoji for @{}", names.role(r.role_id)), &text(&format!("em{}", r.role_id), &format!("em:{}", r.role_id), &r.emoji))).collect();
+                let emoji: String = roles.iter().map(|r| field(&format!("em{}", r.role_id), &emoji_label(&names.role(r.role_id)), &text(&format!("em{}", r.role_id), &format!("em:{}", r.role_id), &r.emoji))).collect();
                 let form = hidden(m.id)
                     + &field("mn", "Name (lowercase letters, digits, - and _)", &text("mn", "mn", &m.name))
                     + &field("mk", "Kind", &select("mk", "mk", &opts(&[("buttons", "Buttons"), ("select", "Select menu"), ("reactions", "Reactions")]), &m.kind))
@@ -353,6 +358,12 @@ mod tests {
         assert!(t.contains("&lt;b&gt;x&lt;/b&gt;") && !t.contains("<b>x"), "{t}");
         assert!(t.contains(r#"<th class="num">Roles</th>"#) && t.contains(r#"<td class="num">3</td>"#), "{t}");
         assert!(t.starts_with(r#"<div class="tscroll">"#));
+    }
+
+    #[test]
+    fn emoji_label_escapes_role_names() {
+        let l = emoji_label("<input name=rmv:1 value=1>");
+        assert!(!l.contains("<input") && l.contains("&lt;input"), "{l}");
     }
 
     #[test]

@@ -60,6 +60,21 @@ async fn responses_roundtrip_and_prefix(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn saving_a_missing_id_is_an_error_not_an_insert(pool: PgPool) {
+    let mut m = menu("ghost");
+    m.id = 9_999;
+    assert!(save_menu(&pool, &m, &[MenuRole { role_id: 1, emoji: String::new() }], &by()).await.is_err());
+    let mut r = resp("tag", "ghost");
+    r.id = 9_999;
+    assert!(save_response(&pool, &r, &by()).await.is_err());
+    assert!(menus(&pool, 1).await.unwrap().is_empty() && responses(&pool, 1).await.unwrap().is_empty());
+    let id = save_menu(&pool, &menu("m"), &[MenuRole { role_id: 1, emoji: String::new() }], &by()).await.unwrap();
+    set_menu_message(&pool, id, 5).await.unwrap();
+    clear_menu_message(&pool, id).await.unwrap();
+    assert_eq!(get_menu(&pool, 1, id).await.unwrap().unwrap().message_id, None);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn stickies_roundtrip(pool: PgPool) {
     let s = Sticky { guild_id: 1, channel_id: 7, text: "Read the rules".into(), embed: false, title: String::new(), colour: 0xbaa3ff, message_id: None };
     save_sticky(&pool, &s, &by()).await.unwrap();

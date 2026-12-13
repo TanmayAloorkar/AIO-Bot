@@ -107,9 +107,20 @@ pub fn toggle(have: &[i64], menu: &[i64], picked: &[i64], mode: &str) -> (Vec<i6
     (add, remove)
 }
 
+/// An emoji Discord will accept: a Unicode emoji (not plain text like `abc` or `:smile:`) or a custom one (`<:name:id>`).
 pub fn parse_emoji(s: &str) -> Option<ReactionType> {
     let s = s.trim();
-    if s.is_empty() { None } else { ReactionType::try_from(s).ok() }
+    if s.is_empty() {
+        return None;
+    }
+    let e = ReactionType::try_from(s).ok()?;
+    if let ReactionType::Unicode(u) = &e {
+        let texty = u.chars().any(|c| c.is_ascii_alphabetic() || c == ':' || c.is_whitespace());
+        if texty || u.is_ascii() {
+            return None;
+        }
+    }
+    Some(e)
 }
 
 /// The menu message: an embed, plus buttons or a select. Reaction menus have no components.
@@ -185,6 +196,12 @@ pub fn validate_menu(m: &Menu, rs: &[MenuRole]) -> Result<(), UserError> {
     }
     if len(&m.title) > 256 || len(&m.text) > 4096 {
         return bad("The title is at most 256 characters and the message 4,096.");
+    }
+    if m.title.trim().is_empty() && m.text.trim().is_empty() {
+        return bad("Give the menu a title or a message.");
+    }
+    if rs.iter().any(|r| !r.emoji.trim().is_empty() && parse_emoji(&r.emoji).is_none()) {
+        return bad("One of the emoji isn't a real emoji. Use an emoji character or a custom emoji from this server.");
     }
     for (i, r) in rs.iter().enumerate() {
         if rs[..i].iter().any(|o| o.role_id == r.role_id) {
@@ -336,7 +353,10 @@ pub fn embed_message(i: &EmbedInput) -> Result<CreateMessage, UserError> {
 
 pub fn embed_edit(i: &EmbedInput) -> Result<EditMessage, UserError> {
     validate_embed(i)?;
-    Ok(EditMessage::new().embed(build_embed(i)).components(button_row(i)))
+    // Without a button the message's components stay as they are (a menu keeps its buttons).
+    let e = EditMessage::new().embed(build_embed(i));
+    let rows = button_row(i);
+    Ok(if rows.is_empty() { e } else { e.components(rows) })
 }
 
 /// Per (response, channel) cooldowns, in memory.
@@ -478,6 +498,28 @@ mod tests {
         assert!(validate_menu(&menu("reactions", "any"), &r).is_ok());
         r[1].emoji = "🎨".into();
         assert!(validate_menu(&menu("reactions", "any"), &r).is_err(), "same emoji twice");
+    }
+
+    #[test]
+    fn emoji_must_look_like_emoji() {
+        assert!(parse_emoji("🎨").is_some() && parse_emoji("1️⃣").is_some());
+        assert!(parse_emoji("<:name:123456789012345678>").is_some());
+        assert!(parse_emoji("abc").is_none() && parse_emoji(":smile:").is_none() && parse_emoji("").is_none() && parse_emoji("1").is_none());
+        let mut r = mroles(2);
+        r[0].emoji = "abc".into();
+        assert!(validate_menu(&menu("buttons", "any"), &r).is_err(), "bad emoji refused for buttons too");
+        let mut m = menu("buttons", "any");
+        m.title.clear();
+        m.text.clear();
+        assert!(validate_menu(&m, &mroles(2)).is_err(), "needs a title or message");
+    }
+
+    #[test]
+    fn embed_edit_keeps_components_without_a_button() {
+        let plain = EmbedInput { title: "T".into(), ..Default::default() };
+        assert!(serde_json::to_value(embed_edit(&plain).unwrap()).unwrap().get("components").is_none_or(|c| c.is_null()));
+        let with = EmbedInput { title: "T".into(), button_label: "Go".into(), button_url: "https://x.y".into(), ..Default::default() };
+        assert!(serde_json::to_value(embed_edit(&with).unwrap()).unwrap()["components"].is_array());
     }
 
     #[test]

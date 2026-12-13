@@ -53,7 +53,15 @@ pub async fn menu_save_core(inv: &Invoker<'_>, menu: Menu, roles: Vec<MenuRole>)
     let before: Vec<i64> = if menu.id == 0 { vec![] } else { store::menu_roles(&inv.data.db, menu.id).await?.into_iter().map(|r| r.role_id).collect() };
     let added: Vec<i64> = roles.iter().map(|r| r.role_id).filter(|r| !before.contains(r)).collect();
     check_roles(inv, &added).await?;
+    let old = if menu.id == 0 { None } else { store::get_menu(&inv.data.db, gid(inv), menu.id).await? };
     let id = store::save_menu(&inv.data.db, &Menu { guild_id: gid(inv), ..menu.clone() }, &roles, &inv.by()).await?;
+    // A menu moved to another channel gets posted fresh; the old message would keep working buttons.
+    if let Some(o) = old.filter(|o| o.channel_id != menu.channel_id) {
+        if let (Some(c), Some(m)) = (o.channel_id, o.message_id) {
+            let _ = ChannelId::new(c as u64).delete_message(&inv.ctx.http, MessageId::new(m as u64)).await;
+        }
+        store::clear_menu_message(&inv.data.db, id).await?;
+    }
     invalidate().await;
     Ok((id, Menu { id, guild_id: gid(inv), ..menu }))
 }
@@ -76,6 +84,8 @@ pub async fn menu_post_core(inv: &Invoker<'_>, id: i64) -> Result<CreateEmbed, E
         None => {
             let m = channel.send_message(http, logic::menu_message(&menu, &rs, &names)).await.map_err(|e| UserError(format!("I couldn't post in <#{channel}>: {e}")))?;
             store::set_menu_message(&inv.data.db, id, m.id.get() as i64).await?;
+            // Reaction menus are looked up by message id, so the cache must see the new one even if adding reactions fails below.
+            invalidate().await;
             m
         }
     };
@@ -228,6 +238,11 @@ pub async fn embed_edit_core(inv: &Invoker<'_>, link: &str, input: &EmbedInput) 
         return refuse("That message is in another server.");
     }
     let edit = logic::embed_edit(input)?;
+    // The bot is in other servers too: the channel must belong to this one.
+    match ChannelId::new(c).to_channel(&inv.ctx.http).await {
+        Ok(serenity::Channel::Guild(gc)) if gc.guild_id == inv.guild_id => {}
+        _ => return refuse("That message isn't in this server."),
+    }
     let mut msg = ChannelId::new(c).message(&inv.ctx.http, MessageId::new(m)).await.map_err(|_| UserError("I couldn't find that message.".into()))?;
     if msg.author.id != inv.ctx.cache.current_user().id {
         return refuse("I can only edit messages I posted.");
@@ -455,6 +470,15 @@ fn new_response(kind: &str, trigger: String, text: String, matching: &str, embed
 /// A response with the defaults the panel uses: commands and auto responses reply to the message and wait 5 seconds; tags have no cooldown.
 pub(crate) fn quick_response(kind: &str, trigger: &str, text: &str) -> Response {
     new_response(kind, trigger.trim().into(), text.replace("\\n", "\n"), "contains", false, None, kind != "tag", false, Some(if kind == "tag" { 0 } else { 5 }))
+}
+
+/// Panel add: replaces only the text of an existing response, keeping its dashboard settings.
+pub(crate) async fn upsert_text(inv: &Invoker<'_>, kind: &str, trigger: &str, text: &str) -> Result<(), Error> {
+    let mut r = quick_response(kind, trigger, text);
+    if let Some(old) = store::response_by_trigger(&inv.data.db, gid(inv), kind, &normalize_trigger(trigger)).await? {
+        r = Response { text: r.text, ..old };
+    }
+    response_save_core(inv, r).await.map(|_| ())
 }
 
 /// Add or replace: an existing response with the same kind and trigger is updated.

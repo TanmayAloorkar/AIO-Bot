@@ -6,6 +6,7 @@ use crate::reply::{self, Tone};
 use crate::Data;
 use poise::serenity_prelude::{self as serenity, ChannelId, ComponentInteraction, ComponentInteractionDataKind, CreateInteractionResponseFollowup, GuildId, MessageId, ReactionType, RoleId};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -24,9 +25,22 @@ static CACHE: LazyLock<RwLock<Option<Arc<Cached>>>> = LazyLock::new(|| RwLock::n
 static COOLDOWNS: LazyLock<Cooldowns> = LazyLock::new(Cooldowns::default);
 static STICKY_GEN: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Bumped by every invalidation, so a load that began before a save can't store its stale snapshot.
+static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+
 /// Drop the cache; the next message reloads it. Call after any save.
 pub async fn invalidate() {
+    CACHE_GEN.fetch_add(1, Ordering::SeqCst);
     *CACHE.write().await = None;
+}
+
+/// Stores `value` unless the cache was invalidated since the load began (`start` is the generation then).
+pub fn store_if_current<T>(slot: &mut Option<T>, start: u64, now: u64, value: T) -> bool {
+    if start != now {
+        return false;
+    }
+    *slot = Some(value);
+    true
 }
 
 pub(crate) async fn cached(data: &Data) -> Option<Arc<Cached>> {
@@ -34,6 +48,7 @@ pub(crate) async fn cached(data: &Data) -> Option<Arc<Cached>> {
         return Some(c.clone());
     }
     let gid = data.home_guild.get() as i64;
+    let start = CACHE_GEN.load(Ordering::SeqCst);
     let load = async {
         let menus = store::menus(&data.db, gid).await?;
         Ok::<_, sqlx::Error>(Cached {
@@ -46,7 +61,12 @@ pub(crate) async fn cached(data: &Data) -> Option<Arc<Cached>> {
     match load.await {
         Ok(c) => {
             let c = Arc::new(c);
-            *CACHE.write().await = Some(c.clone());
+            let mut slot = CACHE.write().await;
+            let mut next = None;
+            store_if_current(&mut next, start, CACHE_GEN.load(Ordering::SeqCst), c.clone());
+            if next.is_some() {
+                *slot = next;
+            }
             Some(c)
         }
         Err(e) => {
@@ -62,15 +82,15 @@ pub fn first_match<'a>(c: &'a Cached, content: &str, channel: i64, roles: &[i64]
 }
 
 pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &serenity::Message) {
-    if msg.guild_id != Some(data.home_guild) || msg.content.is_empty() && !msg.author.bot {
+    if msg.guild_id != Some(data.home_guild) {
         return;
     }
     let Some(c) = cached(data).await else { return };
-    let own = ctx.cache.current_user().id;
-    if msg.author.id != own && c.sticky_channels.contains(&(msg.channel_id.get() as i64)) {
+    // Bots are ignored, so two sticky bots in one channel can't keep reposting over each other.
+    if !msg.author.bot && c.sticky_channels.contains(&(msg.channel_id.get() as i64)) {
         schedule_sticky(ctx, data, msg.channel_id);
     }
-    if msg.author.bot {
+    if msg.author.bot || msg.content.is_empty() {
         return;
     }
     let roles: Vec<i64> = msg.member.as_ref().map(|m| m.roles.iter().map(|r| r.get() as i64).collect()).unwrap_or_default();
@@ -151,9 +171,23 @@ async fn quarantined(data: &Data, guild: GuildId, user: serenity::UserId) -> boo
     crate::safety::store::quarantine_get(&data.db, guild.get() as i64, user.get() as i64).await.map(|q| q.is_some()).unwrap_or(true)
 }
 
+/// Custom emoji match by id (their names can change); Unicode ones by text.
+fn same_emoji(a: &ReactionType, b: &ReactionType) -> bool {
+    match (a, b) {
+        (ReactionType::Custom { id: x, .. }, ReactionType::Custom { id: y, .. }) => x == y,
+        (ReactionType::Unicode(x), ReactionType::Unicode(y)) => x == y,
+        _ => false,
+    }
+}
+
 /// The menu role whose emoji is `emoji`.
 pub fn role_for_emoji(rs: &[MenuRole], emoji: &ReactionType) -> Option<i64> {
-    rs.iter().find(|r| logic::parse_emoji(&r.emoji).is_some_and(|e| e.to_string() == emoji.to_string())).map(|r| r.role_id)
+    rs.iter().find(|r| logic::parse_emoji(&r.emoji).is_some_and(|e| same_emoji(&e, emoji))).map(|r| r.role_id)
+}
+
+/// Mode `one` swaps roles: the old role may only go when the new one was really given.
+pub fn removes_allowed(mode: &str, wanted_adds: usize, added: usize) -> bool {
+    !(mode == "one" && wanted_adds > 0 && added == 0)
 }
 
 pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &serenity::Interaction) {
@@ -209,9 +243,11 @@ async fn press(ctx: &serenity::Context, data: &Data, ci: &ComponentInteraction) 
             skipped.push(*r);
         }
     }
-    for r in &remove {
-        if member.remove_role(&ctx.http, RoleId::new(*r as u64)).await.is_ok() {
-            removed.push(*r);
+    if removes_allowed(&menu.mode, add.len(), added.len()) {
+        for r in &remove {
+            if member.remove_role(&ctx.http, RoleId::new(*r as u64)).await.is_ok() {
+                removed.push(*r);
+            }
         }
     }
     let list = |v: &[i64]| if v.is_empty() { None } else { Some(v.iter().map(|r| format!("<@&{r}>")).collect::<Vec<_>>().join(" ")) };
@@ -255,15 +291,20 @@ pub async fn on_reaction(ctx: &serenity::Context, data: &Data, r: &serenity::Rea
     } else {
         (vec![], have.contains(&role).then_some(role).into_iter().collect())
     };
+    let wanted = add.len();
+    let mut gave = 0;
     for x in add {
         if role_ok(ctx, guild, x).await {
-            if let Err(e) = member.add_role(&ctx.http, RoleId::new(x as u64)).await {
-                tracing::warn!("roles: reaction role {x} failed: {e}");
+            match member.add_role(&ctx.http, RoleId::new(x as u64)).await {
+                Ok(()) => gave += 1,
+                Err(e) => tracing::warn!("roles: reaction role {x} failed: {e}"),
             }
         }
     }
-    for x in remove {
-        let _ = member.remove_role(&ctx.http, RoleId::new(x as u64)).await;
+    if removes_allowed(&menu.mode, wanted, gave) {
+        for x in remove {
+            let _ = member.remove_role(&ctx.http, RoleId::new(x as u64)).await;
+        }
     }
 }
 
@@ -298,6 +339,29 @@ mod tests {
         let cache = Cached { prefix: "!".into(), responses: vec![k], ..Default::default() };
         assert!(first_match(&cache, "the rules?", 5, &[]).is_none());
         assert!(first_match(&cache, "the rules?", 7, &[]).is_some());
+    }
+
+    #[test]
+    fn custom_emoji_matches_by_id() {
+        let rs = vec![MenuRole { role_id: 1, emoji: "<:old:123456789012345678>".into() }];
+        let renamed = ReactionType::Custom { animated: false, id: serenity::EmojiId::new(123456789012345678), name: Some("renamed".into()) };
+        let other = ReactionType::Custom { animated: false, id: serenity::EmojiId::new(5), name: Some("old".into()) };
+        assert_eq!(role_for_emoji(&rs, &renamed), Some(1));
+        assert_eq!(role_for_emoji(&rs, &other), None);
+    }
+
+    #[test]
+    fn mode_one_keeps_the_old_role_when_nothing_was_added() {
+        assert!(!removes_allowed("one", 1, 0));
+        assert!(removes_allowed("one", 1, 1) && removes_allowed("one", 0, 0), "plain un-pick still removes");
+        assert!(removes_allowed("any", 1, 0));
+    }
+
+    #[test]
+    fn stale_cache_load_is_not_stored() {
+        let mut slot: Option<u8> = None;
+        assert!(!store_if_current(&mut slot, 3, 4, 9) && slot.is_none(), "invalidated during the load");
+        assert!(store_if_current(&mut slot, 4, 4, 9) && slot == Some(9));
     }
 
     #[test]

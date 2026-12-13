@@ -443,7 +443,7 @@ async fn on_roles_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteract
         Ok(match id {
             UtId::AddModal(k) => {
                 let kind = k.response_kind().ok_or_else(|| UserError("This pop-up is out of date.".into()))?;
-                rc::upsert(&inv, rc::quick_response(kind, &get(0), &get(1))).await?;
+                rc::upsert_text(&inv, kind, &get(0), &get(1)).await?;
                 Ok(r_view(&inv, k).await?)
             }
             UtId::StickyModal(ch) => {
