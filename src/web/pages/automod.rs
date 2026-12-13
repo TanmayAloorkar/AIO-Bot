@@ -71,6 +71,18 @@ async fn rule(state: &WebState, gid: i64, k: RuleKind) -> Result<RuleConfig, cra
     Ok(store::get_rules(&state.db, gid).await?.into_iter().find(|c| c.kind == k).unwrap_or_else(|| k.defaults()))
 }
 
+/// Lines the banned-word core would skip (bad regex), so the page can refuse instead of saving nothing.
+pub fn bad_words(lines: &[&str]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| match crate::automod::rules::parse_word_line(l) {
+            Some(w) => w.kind == WordKind::Regex && crate::automod::matchers::compile_regex(&w.pattern).is_err(),
+            None => true,
+        })
+        .map(|l| l.to_string())
+        .collect()
+}
+
 /// The line the word cores parse back to this entry.
 fn word_line(w: &WordEntry) -> String {
     if w.kind == WordKind::Regex { format!("/{}/", w.pattern) } else { w.pattern.clone() }
@@ -199,6 +211,10 @@ impl TabbedPage for AutoMod {
                 if add.iter().any(|l| l.contains(';')) {
                     return Err(UserError("Words can't contain ; (put one word per line).".into()).into());
                 }
+                let bad = bad_words(&add);
+                if !bad.is_empty() {
+                    return Err(UserError(format!("These aren't valid patterns, so nothing was added: {}. Fix or remove them and save again.", bad.join(", "))).into());
+                }
                 if !add.is_empty() {
                     let _ = core::words_add_core(inv, &add.join(";")).await?;
                     done.push(format!("Banned words added: {}", add.len()));
@@ -243,6 +259,11 @@ mod tests {
         assert!(h.contains(r#"name="threshold""#) && h.contains(r#"name="window""#));
         assert!(!h.contains(r#"name="percent""#) && !h.contains(r#"name="extra""#));
         assert_eq!(numbers_html(&RuleKind::Links.defaults(), false), "");
+    }
+
+    #[test]
+    fn bad_word_lines_are_named() {
+        assert_eq!(bad_words(&["ok", "/[unclosed/", "*fine*"]), vec!["/[unclosed/".to_string()]);
     }
 
     #[test]
