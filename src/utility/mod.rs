@@ -4,3 +4,4 @@ pub mod panel;
 pub mod community;
 pub mod roles;
 pub mod schedule;
+pub mod voice;
