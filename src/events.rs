@@ -53,6 +53,7 @@ pub async fn event_handler(
         serenity::FullEvent::ChannelCreate { channel } => quarantine::on_channel_create(ctx, data, channel).await,
         serenity::FullEvent::GuildMemberRemoval { guild_id, user, member_data_if_available } => {
             crate::utility::members::hooks::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await;
+            crate::engage::community::hooks::on_leave(data, user.id).await;
             audit::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await
         }
         serenity::FullEvent::VoiceStateUpdate { old, new } => {
@@ -82,6 +83,7 @@ pub async fn event_handler(
             engine::on_message(ctx, data, new_message).await;
             crate::utility::roles::hooks::on_message(ctx, data, new_message).await;
             crate::utility::community::hooks::on_message(ctx, data, new_message).await;
+            crate::engage::community::hooks::on_message(ctx, data, new_message).await;
             crate::staff::on_message(ctx, data, new_message).await
         }
         serenity::FullEvent::MessageUpdate { new, event, .. } => {
@@ -103,10 +105,18 @@ pub async fn event_handler(
             crate::utility::schedule::hooks::handle(ctx, data, interaction).await;
             crate::utility::community::hooks::handle(ctx, data, interaction).await;
             crate::utility::voice::hooks::handle(ctx, data, interaction).await;
+            crate::engage::community::hooks::handle(ctx, data, interaction).await;
+            crate::engage::panel::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
-        serenity::FullEvent::ReactionAdd { add_reaction } => crate::utility::roles::hooks::on_reaction(ctx, data, add_reaction, true).await,
-        serenity::FullEvent::ReactionRemove { removed_reaction } => crate::utility::roles::hooks::on_reaction(ctx, data, removed_reaction, false).await,
+        serenity::FullEvent::ReactionAdd { add_reaction } => {
+            crate::engage::community::hooks::on_reaction(ctx, data, add_reaction).await;
+            crate::utility::roles::hooks::on_reaction(ctx, data, add_reaction, true).await
+        }
+        serenity::FullEvent::ReactionRemove { removed_reaction } => {
+            crate::engage::community::hooks::on_reaction(ctx, data, removed_reaction).await;
+            crate::utility::roles::hooks::on_reaction(ctx, data, removed_reaction, false).await
+        }
         serenity::FullEvent::ChannelDelete { channel, .. } => {
             crate::utility::community::hooks::on_channel_delete(data, channel).await;
             crate::utility::voice::hooks::on_channel_delete(data, channel).await;

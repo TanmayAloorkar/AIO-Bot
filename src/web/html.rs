@@ -36,6 +36,7 @@ pub enum NavItem {
     Schedule,
     Community,
     Voice,
+    Engage,
     Access,
 }
 
@@ -55,6 +56,7 @@ impl NavItem {
             NavItem::Schedule => "/schedule",
             NavItem::Community => "/community",
             NavItem::Voice => "/voice",
+            NavItem::Engage => "/engage",
             NavItem::Access => "/access",
         }
     }
@@ -74,6 +76,7 @@ impl NavItem {
             NavItem::Schedule => "Scheduling",
             NavItem::Community => "Community",
             NavItem::Voice => "Voice &amp; backups",
+            NavItem::Engage => "Community interaction",
             NavItem::Access => "Dashboard access",
         }
     }
@@ -113,7 +116,7 @@ fn nav(n: NavItem, active: NavItem) -> String {
 pub fn page(shell: &Shell, body: &str) -> String {
     let a = shell.active;
     format!(
-        r#"{head}<a class="skip" href='#main'>Skip to content</a><div class="shell"><aside class="side" aria-label="Dashboard"><div class="brand"><div class="mark">E</div><div><div>Ellyith</div><div class="v">v.{ver} // staff console</div></div></div>{ov}{log}<div class="group cap">Moderation</div>{perms}{modn}<div class="group cap">Utility</div>{util}<div class="group cap">Bot</div>{access}<div class="me"><div class="av" style="background:rgba(255,194,226,.15);color:var(--pink)">{ini}</div><div><div style="font-size:13px">{user}</div><div class="cap" style="font-size:10px">{role}</div></div><form class="inline" method="post" action="/logout" style="margin-left:auto"><input type="hidden" name="csrf" value="{csrf}"><button class="btn ghost" type="submit">Sign out</button></form></div></aside><main class="main" id="main"><div class="top"><div class="crumb">Ellyith // <b>{title}</b></div><div class="switcher"><div class="av" style="background:var(--lav-soft);color:var(--lav)">{gini}</div><span style="font-size:13px">{guild}</span><span class="dot" title="Bot online"></span></div></div>{body}</main></div>{FOOT}"#,
+        r#"{head}<a class="skip" href='#main'>Skip to content</a><div class="shell"><aside class="side" aria-label="Dashboard"><div class="brand"><div class="mark">E</div><div><div>Ellyith</div><div class="v">v.{ver} // staff console</div></div></div>{ov}{log}<div class="group cap">Moderation</div>{perms}{modn}<div class="group cap">Utility</div>{util}<div class="group cap">Engagement</div>{engage}<div class="group cap">Bot</div>{access}<div class="me"><div class="av" style="background:rgba(255,194,226,.15);color:var(--pink)">{ini}</div><div><div style="font-size:13px">{user}</div><div class="cap" style="font-size:10px">{role}</div></div><form class="inline" method="post" action="/logout" style="margin-left:auto"><input type="hidden" name="csrf" value="{csrf}"><button class="btn ghost" type="submit">Sign out</button></form></div></aside><main class="main" id="main"><div class="top"><div class="crumb">Ellyith // <b>{title}</b></div><div class="switcher"><div class="av" style="background:var(--lav-soft);color:var(--lav)">{gini}</div><span style="font-size:13px">{guild}</span><span class="dot" title="Bot online"></span></div></div>{body}</main></div>{FOOT}"#,
         head = head(shell.title),
         ver = env!("CARGO_PKG_VERSION"),
         ov = nav(NavItem::Overview, a),
@@ -121,6 +124,7 @@ pub fn page(shell: &Shell, body: &str) -> String {
         perms = nav(NavItem::Permissions, a),
         modn = [NavItem::Cases, NavItem::Safety, NavItem::AutoMod, NavItem::Protection, NavItem::Staff].into_iter().map(|n| nav(n, a)).collect::<String>(),
         util = [NavItem::Members, NavItem::Roles, NavItem::Schedule, NavItem::Community, NavItem::Voice].into_iter().map(|n| nav(n, a)).collect::<String>(),
+        engage = nav(NavItem::Engage, a),
         access = nav(NavItem::Access, a),
         ini = initial(shell.user_name),
         user = esc(shell.user_name),
