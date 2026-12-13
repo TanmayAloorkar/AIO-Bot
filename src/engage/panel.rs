@@ -3,6 +3,7 @@
 use super::community::commands as cc;
 use super::community::commands::Feature;
 use super::community::store;
+use super::rewards::{commands as rc, logic as rl, store as rs};
 use crate::invoker::Invoker;
 use crate::moderation::perms::require_manage_server;
 use crate::panel::flows::{modal_values, outcome_of};
@@ -46,10 +47,64 @@ pub enum X {
     MailPanel,
 }
 
+/// A rewards feature page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RF {
+    Levels,
+    Points,
+    Rep,
+    Badges,
+    Events,
+    Spotlight,
+}
+
+/// A switch in rewards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RT {
+    Xp,
+    Announce,
+    Replace,
+    Rep,
+    Spot,
+}
+
+/// A channel pick in rewards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RP {
+    LevelUp,
+    Spot,
+}
+
+/// A member's own view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Me {
+    Profile,
+    Rank,
+    BoardXp,
+    BoardPoints,
+    BoardRep,
+    Points,
+    Rep,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PId {
     Home,
     Community,
+    Rewards,
+    R(RF),
+    RTog(RT),
+    RPick(RP),
+    Me(Me),
+    /// Opens the "add a milestone role" pop-up.
+    AddMs,
+    /// The role pick that finishes a milestone for this level.
+    Ms(i32),
+    /// Removes a milestone role.
+    RmMs,
+    /// Opens the "start an event reward" pop-up.
+    EvStart,
+    SpotNow,
     F(Feature),
     Tog(T),
     Pick(P),
@@ -71,6 +126,8 @@ pub enum M {
     Daily,
     Weekly,
     Boost,
+    Milestone,
+    Event,
 }
 
 fn f_tok(f: Feature) -> &'static str {
@@ -99,7 +156,11 @@ fn f_from(t: &str) -> Option<Feature> {
 const TS: [(T, &str); 6] = [(T::Daily, "d"), (T::Weekly, "w"), (T::Intros, "i"), (T::Star, "s"), (T::Mail, "m"), (T::Boost, "b")];
 const PS: [(P, &str); 7] = [(P::Announce, "a"), (P::Daily, "d"), (P::Weekly, "w"), (P::Intros, "i"), (P::Star, "s"), (P::Mail, "m"), (P::Boost, "b")];
 const XS: [(X, &str); 4] = [(X::Daily, "d"), (X::Weekly, "w"), (X::IntroButton, "i"), (X::MailPanel, "m")];
-const MS: [(M, &str); 3] = [(M::Daily, "d"), (M::Weekly, "w"), (M::Boost, "b")];
+const MS: [(M, &str); 5] = [(M::Daily, "d"), (M::Weekly, "w"), (M::Boost, "b"), (M::Milestone, "l"), (M::Event, "e")];
+const RFS: [(RF, &str); 6] = [(RF::Levels, "l"), (RF::Points, "p"), (RF::Rep, "r"), (RF::Badges, "b"), (RF::Events, "e"), (RF::Spotlight, "s")];
+const RTS: [(RT, &str); 5] = [(RT::Xp, "x"), (RT::Announce, "a"), (RT::Replace, "r"), (RT::Rep, "p"), (RT::Spot, "s")];
+const RPS: [(RP, &str); 2] = [(RP::LevelUp, "l"), (RP::Spot, "s")];
+const MES: [(Me, &str); 7] = [(Me::Profile, "p"), (Me::Rank, "r"), (Me::BoardXp, "x"), (Me::BoardPoints, "o"), (Me::BoardRep, "e"), (Me::Points, "b"), (Me::Rep, "u")];
 
 fn tok<A: Copy + PartialEq>(table: &[(A, &'static str)], a: A) -> &'static str {
     table.iter().find(|(x, _)| *x == a).map(|(_, t)| *t).unwrap_or("?")
@@ -114,6 +175,16 @@ impl PId {
         let s = match self {
             PId::Home => "h".to_string(),
             PId::Community => "c".to_string(),
+            PId::Rewards => "rw".to_string(),
+            PId::R(f) => format!("r:{}", tok(&RFS, f)),
+            PId::RTog(t) => format!("rt:{}", tok(&RTS, t)),
+            PId::RPick(p) => format!("rp:{}", tok(&RPS, p)),
+            PId::Me(m) => format!("me:{}", tok(&MES, m)),
+            PId::AddMs => "am".to_string(),
+            PId::Ms(l) => format!("ms:{l}"),
+            PId::RmMs => "rm".to_string(),
+            PId::EvStart => "es".to_string(),
+            PId::SpotNow => "sn".to_string(),
             PId::F(f) => format!("f:{}", f_tok(f)),
             PId::Tog(t) => format!("t:{}", tok(&TS, t)),
             PId::Pick(p) => format!("p:{}", tok(&PS, p)),
@@ -132,6 +203,11 @@ impl PId {
         match s {
             "h" => return Some(PId::Home),
             "c" => return Some(PId::Community),
+            "rw" => return Some(PId::Rewards),
+            "am" => return Some(PId::AddMs),
+            "rm" => return Some(PId::RmMs),
+            "es" => return Some(PId::EvStart),
+            "sn" => return Some(PId::SpotNow),
             "ad" => return Some(PId::AnnDel),
             "an" => return Some(PId::AnnNew),
             "eb" => return Some(PId::EditBoost),
@@ -140,6 +216,11 @@ impl PId {
         let (head, t) = s.split_once(':')?;
         Some(match head {
             "f" => PId::F(f_from(t)?),
+            "r" => PId::R(untok(&RFS, t)?),
+            "rt" => PId::RTog(untok(&RTS, t)?),
+            "rp" => PId::RPick(untok(&RPS, t)?),
+            "me" => PId::Me(untok(&MES, t)?),
+            "ms" => PId::Ms(t.parse().ok()?),
             "t" => PId::Tog(untok(&TS, t)?),
             "p" => PId::Pick(untok(&PS, t)?),
             "x" => PId::Post(untok(&XS, t)?),
@@ -181,8 +262,9 @@ pub fn home() -> Views {
         .colour(Tone::Panel.colour())
         .title("🌱 Engagement")
         .description("Keep the server lively. Everything here can also be done with slash commands; the dashboard has every option.")
-        .field("Community interaction", "Announcements, daily and weekly questions, introductions, starboard, mail list, boost messages", false);
-    (e, vec![CreateActionRow::Buttons(vec![btn(PId::Community, "Community interaction", ButtonStyle::Primary)])])
+        .field("Community interaction", "Announcements, daily and weekly questions, introductions, starboard, mail list, boost messages", false)
+        .field("Rewards & progression", "Levels and milestone roles, points, reputation, badges, event rewards, member spotlight", false);
+    (e, vec![CreateActionRow::Buttons(vec![btn(PId::Community, "Community interaction", ButtonStyle::Primary), btn(PId::Rewards, "Rewards & progression", ButtonStyle::Primary)])])
 }
 
 fn community() -> Views {
@@ -200,6 +282,68 @@ fn community() -> Views {
             back(PId::Home),
         ],
     )
+}
+
+fn rewards_home() -> Views {
+    let e = CreateEmbed::new()
+        .colour(Tone::Panel.colour())
+        .title("Rewards & progression")
+        .description("Pick a feature. Settings are for staff (Manage Server); the buttons on the bottom row are for everyone.")
+        .field("For members", "`/rank`, `/profile`, `/leaderboard`, `/rep give`, `/points balance`", false);
+    let s = ButtonStyle::Secondary;
+    (
+        e,
+        vec![
+            CreateActionRow::Buttons(vec![btn(PId::R(RF::Levels), "Levels & milestones", s), btn(PId::R(RF::Points), "Points", s), btn(PId::R(RF::Rep), "Reputation", s), btn(PId::R(RF::Badges), "Badges", s), btn(PId::R(RF::Events), "Event rewards", s)]),
+            CreateActionRow::Buttons(vec![btn(PId::R(RF::Spotlight), "Member spotlight", s), btn(PId::Me(Me::Profile), "My profile", s), btn(PId::Me(Me::Rank), "My rank", s), btn(PId::Me(Me::BoardXp), "XP leaderboard", s)]),
+            back(PId::Home),
+        ],
+    )
+}
+
+fn role_pick(id: PId, placeholder: &str) -> CreateActionRow {
+    CreateActionRow::SelectMenu(CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::Role { default_roles: None }).placeholder(placeholder))
+}
+
+async fn rewards_view(inv: &Invoker<'_>, f: RF) -> Result<Views, Error> {
+    let g = inv.guild_id.get() as i64;
+    let s = rs::settings(&inv.data.db, g).await?;
+    let sec = ButtonStyle::Secondary;
+    Ok(match f {
+        RF::Levels => {
+            let embed = rc::levels_view_core(inv).await?;
+            let map = rs::level_roles(&inv.data.db, g).await?;
+            let mut rows = vec![CreateActionRow::Buttons(vec![
+                btn(PId::RTog(RT::Xp), &label(s.xp_enabled, "XP"), sec),
+                btn(PId::RTog(RT::Announce), &label(s.levelup_enabled, "Level-up messages"), sec),
+                btn(PId::RTog(RT::Replace), if s.replace_roles { "Give all reached roles" } else { "Give only the highest role" }, sec),
+                btn(PId::AddMs, "Add a milestone role", ButtonStyle::Primary),
+            ])];
+            rows.push(channel_pick(PId::RPick(RP::LevelUp), "Level-up channel…"));
+            let opts: Vec<(String, String)> = map.iter().map(|(l, _)| (l.to_string(), format!("Level {l}"))).collect();
+            rows.extend(string_pick(PId::RmMs, "Remove a milestone role…", &opts));
+            rows.push(back(PId::Rewards));
+            (embed, rows)
+        }
+        RF::Points => {
+            let e = CreateEmbed::new().colour(Tone::Panel.colour()).title("Points").description("Points are given by staff and by event rewards, never by chatting. Staff use `/points give`, `/points take`, `/points set` and `/points log`.");
+            (e, vec![CreateActionRow::Buttons(vec![btn(PId::Me(Me::Points), "My points", sec), btn(PId::Me(Me::BoardPoints), "Points leaderboard", sec)]), back(PId::Rewards)])
+        }
+        RF::Rep => {
+            let e = reply::done(Tone::Config, "Reputation", &[("Reputation", if s.rep_enabled { "on" } else { "off" }.into()), ("Time between gifts", format!("{} hours", s.rep_cooldown_hours))], Some("Members give it with /rep give. Staff change the wait with /rep setup."));
+            (e, vec![CreateActionRow::Buttons(vec![btn(PId::RTog(RT::Rep), &label(s.rep_enabled, "Reputation"), sec), btn(PId::Me(Me::Rep), "My reputation", sec), btn(PId::Me(Me::BoardRep), "Reputation leaderboard", sec)]), back(PId::Rewards)])
+        }
+        RF::Badges => (rc::badge_list_core(inv).await?, vec![back(PId::Rewards)]),
+        RF::Events => (rc::event_list_core(inv).await?, vec![CreateActionRow::Buttons(vec![btn(PId::EvStart, "Start an event reward", ButtonStyle::Primary)]), back(PId::Rewards)]),
+        RF::Spotlight => {
+            let embed = rc::spotlight_view_core(inv).await?;
+            (embed, vec![CreateActionRow::Buttons(vec![btn(PId::RTog(RT::Spot), &label(s.spotlight_enabled, "Spotlight"), sec), btn(PId::SpotNow, "Post one now", sec)]), channel_pick(PId::RPick(RP::Spot), "Spotlight channel…"), back(PId::Rewards)])
+        }
+    })
+}
+
+fn num_of(t: &str) -> Result<i64, Error> {
+    t.trim().replace(',', "").parse::<i64>().map_err(|_| UserError("Give whole numbers, like 50.".into()).into())
 }
 
 fn label(on: bool, what: &str) -> String {
@@ -257,6 +401,13 @@ fn input(id: &str, label: &str, style: InputTextStyle, max: u16) -> CreateAction
 fn modal_for(id: PId) -> Option<CreateModal> {
     Some(match id {
         PId::AddQ(w) => CreateModal::new(PId::Modal(if w { M::Weekly } else { M::Daily }).encode(), if w { "Add a weekly question" } else { "Add a daily question" }).components(vec![input("q", "The question", InputTextStyle::Paragraph, 300)]),
+        PId::AddMs => CreateModal::new(PId::Modal(M::Milestone).encode(), "Milestone role").components(vec![input("l", "Level (1 to 500)", InputTextStyle::Short, 3)]),
+        PId::EvStart => CreateModal::new(PId::Modal(M::Event).encode(), "Event reward").components(vec![
+            input("n", "Event name", InputTextStyle::Short, 60),
+            input("p", "Points for checking in (0 for none)", InputTextStyle::Short, 7),
+            input("x", "XP for checking in (0 for none)", InputTextStyle::Short, 6),
+            input("m", "Minutes the check-in stays open", InputTextStyle::Short, 4),
+        ]),
         PId::EditBoost => CreateModal::new(PId::Modal(M::Boost).encode(), "Boost message").components(vec![input("t", "Text ({user} {name} {count} {server})", InputTextStyle::Paragraph, 500)]),
         _ => return None,
     })
@@ -282,7 +433,7 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     let eph = ci.message.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL));
     let first = picked(ci).into_iter().next().unwrap_or_default();
     // Pop-ups (staff).
-    if let PId::AddQ(_) | PId::EditBoost = id {
+    if let PId::AddQ(_) | PId::EditBoost | PId::AddMs | PId::EvStart = id {
         let r = match require_manage_server(&inv).await {
             Ok(()) => CreateInteractionResponse::Modal(modal_for(id).expect("modal ids")),
             Err(e) => single(outcome_of("engage panel", false, Err(e))),
@@ -300,6 +451,39 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             X::MailPanel => cc::mail_panel_core(&inv, ci.channel_id.get() as i64).await,
         };
         ci.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
+        return Ok(());
+    }
+    if let PId::Me(m) = id {
+        ci.defer_ephemeral(&ctx.http).await?;
+        let me = ci.user.clone();
+        let res = match m {
+            Me::Profile => rc::profile_core(&inv, &me).await,
+            Me::Rank => rc::rank_core(&inv, &me).await,
+            Me::BoardXp => rc::leaderboard_core(&inv, "xp").await,
+            Me::BoardPoints => rc::leaderboard_core(&inv, "points").await,
+            Me::BoardRep => rc::leaderboard_core(&inv, "rep").await,
+            Me::Points => rc::points_balance_core(&inv, &me).await,
+            Me::Rep => rc::rep_show_core(&inv, &me).await,
+        };
+        let mut f = CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new());
+        if m == Me::Profile {
+            f = f.components(rc::profile_buttons());
+        }
+        ci.create_followup(&ctx.http, f).await?;
+        return Ok(());
+    }
+    if id == PId::SpotNow {
+        ci.defer_ephemeral(&ctx.http).await?;
+        let res = rc::spotlight_now_core(&inv).await;
+        ci.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
+        return Ok(());
+    }
+    if let PId::Ms(level) = id {
+        let res = match first.parse::<i64>() {
+            Ok(r) => rc::milestone_core(&inv, level.into(), r).await,
+            Err(_) => Err(UserError("Pick a role.".into()).into()),
+        };
+        ci.create_response(&ctx.http, single(outcome_of("engage panel", false, res))).await?;
         return Ok(());
     }
     if id == PId::AnnNew {
@@ -383,6 +567,53 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
                 };
                 feature_view(&inv, f).await
             }
+            PId::Rewards => Ok(rewards_home()),
+            PId::R(f) => rewards_view(&inv, f).await,
+            PId::RTog(t) => {
+                let s = rs::settings(&inv.data.db, inv.guild_id.get() as i64).await?;
+                let f = match t {
+                    RT::Xp => {
+                        drop(rc::levels_setup_core(&inv, Some(!s.xp_enabled), None, None, None, None, None, None, None).await?);
+                        RF::Levels
+                    }
+                    RT::Announce => {
+                        drop(rc::levels_setup_core(&inv, None, None, None, None, Some(!s.levelup_enabled), None, None, None).await?);
+                        RF::Levels
+                    }
+                    RT::Replace => {
+                        drop(rc::levels_setup_core(&inv, None, None, None, None, None, None, None, Some(!s.replace_roles)).await?);
+                        RF::Levels
+                    }
+                    RT::Rep => {
+                        drop(rc::rep_setup_core(&inv, Some(!s.rep_enabled), None).await?);
+                        RF::Rep
+                    }
+                    RT::Spot => {
+                        drop(rc::spotlight_setup_core(&inv, Some(!s.spotlight_enabled), None, None, None, None).await?);
+                        RF::Spotlight
+                    }
+                };
+                rewards_view(&inv, f).await
+            }
+            PId::RPick(p) => {
+                let c = first.parse::<i64>().map_err(|_| UserError("Pick a channel.".into()))?;
+                let f = match p {
+                    RP::LevelUp => {
+                        drop(rc::levels_setup_core(&inv, None, None, None, None, None, Some(c), None, None).await?);
+                        RF::Levels
+                    }
+                    RP::Spot => {
+                        drop(rc::spotlight_setup_core(&inv, None, Some(c), None, None, None).await?);
+                        RF::Spotlight
+                    }
+                };
+                rewards_view(&inv, f).await
+            }
+            PId::RmMs => {
+                let l = first.parse::<i64>().map_err(|_| UserError("Pick a milestone.".into()))?;
+                drop(rc::milestone_remove_core(&inv, l).await?);
+                rewards_view(&inv, RF::Levels).await
+            }
             PId::AnnDel => {
                 let c = first.parse::<i64>().map_err(|_| UserError("Pick a channel.".into()))?;
                 let mut list = store::settings(&inv.data.db, inv.guild_id.get() as i64).await?.announce_channels;
@@ -406,13 +637,33 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
     let Some(PId::Modal(m)) = PId::decode(&mi.data.custom_id) else { return Ok(()) };
     mi.defer_ephemeral(&ctx.http).await?;
     let inv = Invoker::from_interaction(ctx, data, mi.guild_id.expect("checked in handle"), &mi.user);
-    let text = modal_values(mi).first().cloned().unwrap_or_default();
-    let res = match m {
-        M::Daily => cc::question_add_core(&inv, "daily", &text).await,
-        M::Weekly => cc::question_add_core(&inv, "weekly", &text).await,
-        M::Boost => cc::boost_setup_core(&inv, None, None, Some(&text)).await,
+    let v = modal_values(mi);
+    let get = |i: usize| v.get(i).cloned().unwrap_or_default();
+    let mut components: Vec<CreateActionRow> = vec![];
+    let res: Result<CreateEmbed, Error> = match m {
+        M::Daily => cc::question_add_core(&inv, "daily", &get(0)).await,
+        M::Weekly => cc::question_add_core(&inv, "weekly", &get(0)).await,
+        M::Boost => cc::boost_setup_core(&inv, None, None, Some(&get(0))).await,
+        M::Milestone => match async { Ok::<i32, Error>(rl::validate_milestone_level(num_of(&get(0))?)?) }.await {
+            Ok(l) => match require_manage_server(&inv).await {
+                Ok(()) => {
+                    components = vec![role_pick(PId::Ms(l), "Role to give at this level…")];
+                    Ok(reply::done(Tone::Panel, "Pick the role", &[("Level", l.to_string())], Some("Choose the role from the menu below.")))
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
+        M::Event => match async { Ok::<_, Error>((num_of(&get(1))?, num_of(&get(2))?, num_of(&get(3))?)) }.await {
+            Ok((p, x, mins)) => rc::event_start_core(&inv, mi.channel_id.get() as i64, &get(0), p, x, mins, None).await,
+            Err(e) => Err(e),
+        },
     };
-    mi.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel modal", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
+    let mut f = CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel modal", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new());
+    if !components.is_empty() {
+        f = f.components(components);
+    }
+    mi.create_followup(&ctx.http, f).await?;
     Ok(())
 }
 
@@ -451,16 +702,22 @@ mod tests {
         all.extend(PS.iter().map(|(p, _)| PId::Pick(*p)));
         all.extend(XS.iter().map(|(x, _)| PId::Post(*x)));
         all.extend(MS.iter().map(|(m, _)| PId::Modal(*m)));
+        all.extend([PId::Rewards, PId::AddMs, PId::RmMs, PId::EvStart, PId::SpotNow, PId::Ms(25), PId::Ms(500)]);
+        all.extend(RFS.iter().map(|(f, _)| PId::R(*f)));
+        all.extend(RTS.iter().map(|(t, _)| PId::RTog(*t)));
+        all.extend(RPS.iter().map(|(p, _)| PId::RPick(*p)));
+        all.extend(MES.iter().map(|(m, _)| PId::Me(*m)));
         for id in all {
             assert_eq!(PId::decode(&id.encode()), Some(id), "{}", id.encode());
             assert!(id.encode().len() <= 100);
         }
-        assert_eq!((PId::decode("en:pn:zz"), PId::decode("en:pn:f:z"), PId::decode("ut:h")), (None, None, None));
+        assert_eq!((PId::decode("en:pn:zz"), PId::decode("en:pn:f:z"), PId::decode("ut:h"), PId::decode("en:pn:ms:x"), PId::decode("en:pn:r:z")), (None, None, None, None, None));
     }
 
     #[test]
     fn home_and_community_link_every_feature() {
         assert!(ids(&home().1).contains(&PId::Community.encode()));
+        assert!(ids(&home().1).contains(&PId::Rewards.encode()));
         let got = ids(&community().1);
         for f in [Feature::Announce, Feature::Questions, Feature::Intros, Feature::Starboard, Feature::Mail, Feature::Boost] {
             assert!(got.contains(&PId::F(f).encode()), "{got:?}");
@@ -469,8 +726,18 @@ mod tests {
     }
 
     #[test]
+    fn rewards_home_links_every_page() {
+        let got = ids(&rewards_home().1);
+        for f in [RF::Levels, RF::Points, RF::Rep, RF::Badges, RF::Events, RF::Spotlight] {
+            assert!(got.contains(&PId::R(f).encode()), "{got:?}");
+        }
+        assert!(got.contains(&PId::Me(Me::Profile).encode()) && got.contains(&PId::Home.encode()));
+        assert!(serde_json::to_value(rewards_home().1).unwrap().as_array().unwrap().len() <= 5);
+    }
+
+    #[test]
     fn pop_ups_exist_for_their_buttons() {
-        for id in [PId::AddQ(false), PId::AddQ(true), PId::EditBoost] {
+        for id in [PId::AddQ(false), PId::AddQ(true), PId::EditBoost, PId::AddMs, PId::EvStart] {
             let m = serde_json::to_value(modal_for(id).unwrap()).unwrap();
             let target = PId::decode(m["custom_id"].as_str().unwrap());
             assert!(matches!(target, Some(PId::Modal(_))), "{id:?}");

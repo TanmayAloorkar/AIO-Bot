@@ -401,12 +401,21 @@ pub async fn spotlight_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, chan
         Ok(())
     })
     .await?;
-    Ok(reply::done(
+    Ok(spotlight_embed_of(&s))
+}
+
+fn spotlight_embed_of(s: &RewardSettings) -> CreateEmbed {
+    reply::done(
         Tone::Config,
         "Member spotlight",
         &[("Spotlight", onoff(s.spotlight_enabled)), ("Channel", chan(s.spotlight_channel)), ("Every", format!("{} days at {:02}:00", s.spotlight_days, s.spotlight_hour)), ("Picked by", if s.spotlight_metric == "points" { "points earned".into() } else { "XP earned".into() })],
-        None,
-    ))
+        Some("The member with the most earned in the period is highlighted, never the same one twice in a row."),
+    )
+}
+
+pub async fn spotlight_view_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    Ok(spotlight_embed_of(&store::settings(&inv.data.db, gid(inv)).await?))
 }
 
 pub async fn spotlight_now_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
