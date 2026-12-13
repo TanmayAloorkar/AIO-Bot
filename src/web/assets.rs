@@ -12,6 +12,8 @@ pub const CSS: &str = r##":root{
 *{box-sizing:border-box}
 html{background:#0c0a15}
 body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:linear-gradient(179deg,#03020a 0%,#181329 60%)}
+body::after{content:"";position:fixed;inset:-25%;z-index:-2;pointer-events:none;background:radial-gradient(40% 35% at 25% 30%,rgba(174,158,255,.10),transparent 70%),radial-gradient(35% 30% at 75% 20%,rgba(255,194,226,.06),transparent 70%),radial-gradient(45% 40% at 60% 80%,rgba(91,108,255,.08),transparent 70%);animation:aurora 70s ease-in-out infinite alternate}
+@keyframes aurora{from{transform:translate3d(-3%,-2%,0) rotate(0)}to{transform:translate3d(3%,2%,0) rotate(6deg)}}
 html,body{margin:0;color:var(--text);font:14px/1.5 var(--font)}
 #stars{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
 .cap{text-transform:uppercase;letter-spacing:.14em;font-size:11px;color:var(--faint)}
@@ -239,25 +241,28 @@ label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
 .dc .btns{margin-top:8px}.dc .db{display:inline-block;background:#4e5058;color:#fff;border-radius:4px;padding:6px 14px;font-size:14px}
 "##;
 
-pub const JS: &str = r##"// Starfield: small lavender stars that twinkle, drift with the pointer and glow near it, plus an occasional shooting star. Sits behind the page (decorative).
+pub const JS: &str = r##"// Night sky (decorative, behind the page): lavender stars that twinkle and drift with the pointer, a few pink four-point sparkles,
+// faint threads that join the stars around the pointer into a little constellation, and an occasional pink comet.
 const c = document.getElementById('stars');
 if (c) {
   const x = c.getContext('2d');
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  let stars = [], w = 0, h = 0, last = 0, raf = 0, shot = null, next = 3000;
+  let stars = [], w = 0, h = 0, last = 0, raf = 0, comet = null, next = 4000;
   let mx = -999, my = -999, ox = 0, oy = 0, tx = 0, ty = 0;
   const seed = () => {
     const d = Math.min(devicePixelRatio || 1, 2);
     w = innerWidth; h = innerHeight;
     c.width = w * d; c.height = h * d;
     x.setTransform(d, 0, 0, d, 0, 0);
-    stars = Array.from({ length: Math.min(240, Math.round(w * h / 8000)) }, () => ({
+    stars = Array.from({ length: Math.min(240, Math.round(w * h / 8000)) }, (_, i) => ({
       x: Math.random() * w, y: Math.random() * h,
       r: Math.random() * .7 + .4,
       d: Math.random() * .6 + .4,
       a: Math.random() * .5 + .35,
       f: Math.random() * 1.6 + .4,
       p: Math.random() * 6.28,
+      glint: i < 7 ? 4 + Math.random() * 4 : 0,
+      pink: i < 7 && i % 2 === 0,
     }));
   };
   addEventListener('pointermove', e => {
@@ -265,32 +270,56 @@ if (c) {
     tx = (mx - w / 2) * .025; ty = (my - h / 2) * .025;
   }, { passive: true });
   document.addEventListener('pointerleave', () => { mx = my = -999; tx = ty = 0; });
+  const glint = (px, py, g, a, col) => {
+    x.strokeStyle = `rgba(${col},${a.toFixed(3)})`;
+    x.lineWidth = .8;
+    x.beginPath();
+    x.moveTo(px - g, py); x.lineTo(px + g, py);
+    x.moveTo(px, py - g * 1.4); x.lineTo(px, py + g * 1.4);
+    x.stroke();
+  };
   const paint = t => {
     x.clearRect(0, 0, w, h);
     if (!calm.matches) { ox += (tx - ox) * .08; oy += (ty - oy) * .08; }
+    const lit = [];
     for (const s of stars) {
       const px = s.x - ox * s.d, py = s.y - oy * s.d;
-      const near = Math.hypot(mx - px, my - py) < 80;
+      const near = Math.hypot(mx - px, my - py) < 90;
       const k = calm.matches ? 1 : .55 + .45 * Math.sin(t / 1000 * s.f + s.p);
+      if (near && lit.length < 14) lit.push([px, py]);
       x.beginPath();
       x.arc(px, py, near ? s.r + .5 : s.r, 0, 6.2832);
-      if (near) { x.fillStyle = '#808fff'; x.shadowColor = '#808fff'; x.shadowBlur = 6; }
-      else x.fillStyle = `rgba(183,182,242,${(s.a * k).toFixed(3)})`;
+      if (near) { x.fillStyle = '#9aa6ff'; x.shadowColor = '#9aa6ff'; x.shadowBlur = 6; }
+      else x.fillStyle = s.pink ? `rgba(255,194,226,${(s.a * k).toFixed(3)})` : `rgba(183,182,242,${(s.a * k).toFixed(3)})`;
       x.fill();
       x.shadowBlur = 0;
+      if (s.glint) glint(px, py, s.glint * (.7 + .3 * k), s.a * k * .8, s.pink ? '255,194,226' : '196,188,255');
     }
     if (calm.matches) return;
-    if (!shot && t > next) shot = { x: Math.random() * w * .5, y: Math.random() * h * .3, v: 9 + Math.random() * 5, len: 200 + Math.random() * 120, born: t };
-    if (shot) {
-      const a = Math.min(1, (t - shot.born) / 400);
-      const ex = shot.x - shot.len, ey = shot.y - shot.len * .2;
-      const g = x.createLinearGradient(shot.x, shot.y, ex, ey);
-      g.addColorStop(0, `rgba(138,156,255,${a})`);
-      g.addColorStop(1, 'rgba(138,156,255,0)');
-      x.strokeStyle = g; x.lineWidth = 1.5; x.lineCap = 'round';
-      x.beginPath(); x.moveTo(shot.x, shot.y); x.lineTo(ex, ey); x.stroke();
-      shot.x += shot.v; shot.y += shot.v * .2;
-      if (ex > w || shot.y > h + 50) { shot = null; next = t + 6000 + Math.random() * 9000; }
+    for (let i = 0; i < lit.length; i++) {
+      for (let j = i + 1; j < lit.length; j++) {
+        const d = Math.hypot(lit[i][0] - lit[j][0], lit[i][1] - lit[j][1]);
+        if (d > 85) continue;
+        x.strokeStyle = `rgba(174,158,255,${((1 - d / 85) * .35).toFixed(3)})`;
+        x.lineWidth = .7;
+        x.beginPath(); x.moveTo(lit[i][0], lit[i][1]); x.lineTo(lit[j][0], lit[j][1]); x.stroke();
+      }
+    }
+    if (!comet && t > next) comet = { x: w * (.45 + Math.random() * .55), y: Math.random() * h * .25, v: 11 + Math.random() * 5, len: 170 + Math.random() * 100, born: t };
+    if (comet) {
+      const a = Math.min(1, (t - comet.born) / 400);
+      const ex = comet.x + comet.len, ey = comet.y - comet.len * .35;
+      const g = x.createLinearGradient(comet.x, comet.y, ex, ey);
+      g.addColorStop(0, `rgba(255,194,226,${a})`);
+      g.addColorStop(.5, `rgba(174,158,255,${a * .4})`);
+      g.addColorStop(1, 'rgba(174,158,255,0)');
+      x.strokeStyle = g; x.lineWidth = 1.6; x.lineCap = 'round';
+      x.beginPath(); x.moveTo(comet.x, comet.y); x.lineTo(ex, ey); x.stroke();
+      x.fillStyle = `rgba(255,236,246,${a})`; x.shadowColor = '#ffc2e2'; x.shadowBlur = 10;
+      x.beginPath(); x.arc(comet.x, comet.y, 1.8, 0, 6.2832); x.fill();
+      x.shadowBlur = 0;
+      comet.x -= comet.v; comet.y += comet.v * .35;
+      if (comet.x + comet.len < 0 || comet.y > h + 50) { comet = null; next = t + 7000 + Math.random() * 9000; }
     }
   };
   const tick = t => {
