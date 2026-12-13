@@ -144,6 +144,17 @@ pub async fn reset_core(inv: &Invoker<'_>, user: &serenity::User) -> Result<Crea
     Ok(reply::done(Tone::Config, "XP reset", &[("Member", format!("<@{}>", user.id))], Some("Their points and reputation are unchanged.")))
 }
 
+/// Replaces the list of channels that give no XP (the dashboard sends the whole list).
+pub async fn ignored_set_core(inv: &Invoker<'_>, list: Vec<i64>) -> Result<CreateEmbed, Error> {
+    let s = change(inv, |s| {
+        logic::validate_ignored(&list)?;
+        s.ignored_channels = list;
+        Ok(())
+    })
+    .await?;
+    Ok(reply::done(Tone::Config, "Ignored channels saved", &[("Channels", s.ignored_channels.len().to_string())], None))
+}
+
 /// Empties one optional setting (the setup cores keep the old value for "not given", so clearing is its own step).
 pub async fn clear_core(inv: &Invoker<'_>, which: &str) -> Result<(), Error> {
     change(inv, |s| {
