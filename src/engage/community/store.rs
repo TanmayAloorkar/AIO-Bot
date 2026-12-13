@@ -119,6 +119,12 @@ pub async fn save_settings(db: &PgPool, s: &EngageSettings, by: &ChangeBy) -> sq
     tx.commit().await
 }
 
+/// The last-posted markers (daily date, weekly key).
+pub async fn markers(db: &PgPool, guild: i64) -> sqlx::Result<(String, String)> {
+    settings(db, guild).await?;
+    sqlx::query_as("SELECT qotd_last, qotw_last FROM engage_settings WHERE guild_id = $1").bind(guild).fetch_one(db).await
+}
+
 /// Claims today's daily question (`key` is the server's date). True for the one caller that moved the marker.
 pub async fn claim_daily(db: &PgPool, guild: i64, key: &str) -> sqlx::Result<bool> {
     Ok(sqlx::query("UPDATE engage_settings SET qotd_last = $2 WHERE guild_id = $1 AND qotd_last <> $2").bind(guild).bind(key).execute(db).await?.rows_affected() > 0)
