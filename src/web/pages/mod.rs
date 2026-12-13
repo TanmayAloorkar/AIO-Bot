@@ -9,6 +9,7 @@ pub mod permissions;
 pub mod protection;
 pub mod safety;
 pub mod members;
+pub mod community;
 pub mod roles;
 pub mod schedule;
 pub mod staff;
