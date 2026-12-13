@@ -150,10 +150,21 @@ pub fn birthday_today(month: i16, day: i16, today: NaiveDate) -> bool {
     today.month() as i16 == m && today.day() as i16 == d
 }
 
-/// Time to announce: it's their day in server time, the announce hour has come, and this year's isn't done.
-pub fn birthday_due(b: &Birthday, s: &ScheduleSettings, now: DateTime<Utc>) -> bool {
+/// The year to claim when it's time to announce: their day in server time with the announce hour reached, or the
+/// day before (held by quiet hours past midnight, or the bot was down), and that year's isn't done.
+pub fn birthday_due(b: &Birthday, s: &ScheduleSettings, now: DateTime<Utc>) -> Option<i32> {
     let local = server_time(now, s.utc_offset_mins);
-    b.announced_year != Some(local.year()) && birthday_today(b.month, b.day, local.date()) && local.hour() as i32 >= s.birthday_hour
+    let today = local.date();
+    if birthday_today(b.month, b.day, today) && local.hour() as i32 >= s.birthday_hour && b.announced_year != Some(today.year()) {
+        return Some(today.year());
+    }
+    let yesterday = today.pred_opt()?;
+    (birthday_today(b.month, b.day, yesterday) && b.announced_year != Some(yesterday.year())).then_some(yesterday.year())
+}
+
+/// A poll that has ended, or whose end time has passed (the scheduler closes it up to 30 s later).
+pub fn poll_closed(p: &Poll, now: DateTime<Utc>) -> bool {
+    p.ended || p.ends_at.is_some_and(|e| e <= now)
 }
 
 /// The birthday role of an earlier day is due to be taken back.
@@ -437,18 +448,35 @@ mod tests {
     fn birthday_due_rules() {
         let s = settings();
         let mut b = Birthday { guild_id: 1, user_id: 5, month: 12, day: 13, announced_year: None, role_given_on: None };
-        assert!(!birthday_due(&b, &s, at(8, 59)), "before the hour");
-        assert!(birthday_due(&b, &s, at(9, 0)) && birthday_due(&b, &s, at(23, 0)), "any time after the hour that day");
+        assert_eq!(birthday_due(&b, &s, at(8, 59)), None, "before the hour");
+        assert!(birthday_due(&b, &s, at(9, 0)).is_some() && birthday_due(&b, &s, at(23, 0)).is_some(), "any time after the hour that day");
         b.announced_year = Some(2026);
-        assert!(!birthday_due(&b, &s, at(10, 0)), "once a year");
+        assert_eq!(birthday_due(&b, &s, at(10, 0)), None, "once a year");
         b.announced_year = Some(2025);
-        assert!(birthday_due(&b, &s, at(10, 0)));
+        assert_eq!(birthday_due(&b, &s, at(10, 0)), Some(2026));
         let mut late = settings();
         late.utc_offset_mins = 180;
-        assert!(!birthday_due(&Birthday { announced_year: None, ..b.clone() }, &late, at(5, 0)), "08:00 server time is before 09:00");
+        assert_eq!(birthday_due(&Birthday { announced_year: None, ..b.clone() }, &late, at(5, 0)), None, "08:00 server time is before 09:00");
+        let next_day = Utc.with_ymd_and_hms(2026, 12, 14, 8, 0, 0).unwrap();
+        assert_eq!(birthday_due(&Birthday { announced_year: None, ..b.clone() }, &s, next_day), Some(2026), "held past midnight by quiet hours, goes out the next day");
+        assert_eq!(birthday_due(&Birthday { announced_year: Some(2026), ..b.clone() }, &s, next_day), None);
+        let new_year = Birthday { month: 12, day: 31, announced_year: None, ..b.clone() };
+        assert_eq!(birthday_due(&new_year, &s, Utc.with_ymd_and_hms(2027, 1, 1, 8, 0, 0).unwrap()), Some(2026), "year of the birthday, not of today");
         let g = Birthday { role_given_on: NaiveDate::from_ymd_opt(2026, 12, 12), ..b.clone() };
         assert!(role_expired(&g, NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()) && !role_expired(&g, NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()));
         assert!(!role_expired(&b, NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()));
+    }
+
+    #[test]
+    fn poll_closed_by_flag_or_time() {
+        let mut p = poll("single");
+        assert!(!poll_closed(&p, at(12, 0)));
+        p.ends_at = Some(at(11, 59));
+        assert!(poll_closed(&p, at(12, 0)), "end time passed, tick not yet run");
+        p.ends_at = Some(at(12, 30));
+        assert!(!poll_closed(&p, at(12, 0)));
+        p.ended = true;
+        assert!(poll_closed(&p, at(12, 0)));
     }
 
     #[test]

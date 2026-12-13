@@ -4,7 +4,7 @@ use super::logic;
 use super::store::{self, AutoMessage, Poll, Reminder, ScheduleSettings};
 use crate::reply;
 use crate::Data;
-use chrono::{Datelike, Utc};
+use chrono::Utc;
 use poise::serenity_prelude::{
     self as serenity, ChannelId, ComponentInteraction, CreateAllowedMentions, CreateInteractionResponse, CreateInteractionResponseMessage, CreateMessage, EditMessage, GuildId, MessageId, RoleId, UserId,
 };
@@ -104,20 +104,34 @@ async fn birthdays(ctx: &serenity::Context, data: &Data, s: &ScheduleSettings, q
     for b in list {
         let user = UserId::new(b.user_id as u64);
         if logic::role_expired(&b, today) {
-            if let Some(r) = s.birthday_role {
-                let _ = ctx.http.remove_member_role(guild, user, RoleId::new(r as u64), Some("Birthday is over")).await;
+            let taken = match s.birthday_role {
+                Some(r) => match ctx.http.remove_member_role(guild, user, RoleId::new(r as u64), Some("Birthday is over")).await {
+                    Ok(()) => true,
+                    Err(e) if is_gone(&e) => true,
+                    Err(e) => {
+                        tracing::warn!("schedule: taking back the birthday role failed, will retry: {e}");
+                        false
+                    }
+                },
+                None => true,
+            };
+            if taken {
+                let _ = store::set_role_given(&data.db, s.guild_id, b.user_id, None).await;
             }
-            let _ = store::set_role_given(&data.db, s.guild_id, b.user_id, None).await;
         }
-        if !s.birthday_enabled || quiet || !logic::birthday_due(&b, s, now) {
-            continue;
-        }
+        let Some(year) = logic::birthday_due(&b, s, now).filter(|_| s.birthday_enabled && !quiet) else { continue };
         // Claimed before sending, so overlapping ticks announce once.
-        match store::claim_birthday(&data.db, s.guild_id, b.user_id, today.year()).await {
+        match store::claim_birthday(&data.db, s.guild_id, b.user_id, year).await {
             Ok(true) => {}
             _ => continue,
         }
-        let Ok(member) = guild.member(ctx, user).await else { continue };
+        let member = match guild.member(ctx, user).await {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("schedule: birthday of {} skipped, member not found: {e}", b.user_id);
+                continue;
+            }
+        };
         if let Some(r) = s.birthday_role {
             if crate::utility::roles::hooks::role_ok(ctx, guild, r).await && member.add_role(&ctx.http, RoleId::new(r as u64)).await.is_ok() {
                 let _ = store::set_role_given(&data.db, s.guild_id, b.user_id, Some(today)).await;
@@ -131,6 +145,11 @@ async fn birthdays(ctx: &serenity::Context, data: &Data, s: &ScheduleSettings, q
             tracing::warn!("schedule: birthday post failed: {e}");
         }
     }
+}
+
+/// The member or role no longer exists (HTTP 404).
+fn is_gone(e: &serenity::Error) -> bool {
+    matches!(e, serenity::Error::Http(h) if h.status_code().is_some_and(|c| c.as_u16() == 404))
 }
 
 // ---- Poll voting ----
@@ -181,11 +200,15 @@ async fn on_poll_press(ctx: &serenity::Context, data: &Data, ci: &ComponentInter
     if crate::safety::store::quarantine_get(&data.db, poll.guild_id, user).await.map(|q| q.is_some()).unwrap_or(true) {
         return Ok(ci.create_response(&ctx.http, refusal("You can't vote while you're in quarantine.")).await?);
     }
-    let current = store::vote_of(&data.db, poll.id, user).await?;
-    let Some(next) = press_outcome(&poll, &current, press) else { return Ok(ci.create_response(&ctx.http, refusal("This poll has ended.")).await?) };
-    if !store::set_vote(&data.db, poll.id, user, &next).await? {
+    if logic::poll_closed(&poll, Utc::now()) {
         return Ok(ci.create_response(&ctx.http, refusal("This poll has ended.")).await?);
     }
+    let stored = store::vote_with(&data.db, poll.id, user, |cur| press_outcome(&poll, cur, press).unwrap_or_else(|| cur.to_vec())).await?;
+    if stored.is_none() {
+        return Ok(ci.create_response(&ctx.http, refusal("This poll has ended.")).await?);
+    }
+    // Render from the poll as it is now: a manual end may have landed meanwhile, and the message must stay final.
+    let poll = store::get_poll(&data.db, poll.id).await?.unwrap_or(poll);
     let votes = store::all_votes(&data.db, poll.id).await?;
     let msg = CreateInteractionResponseMessage::new().embed(logic::poll_embed(&poll, &votes)).components(logic::poll_components(&poll)).allowed_mentions(CreateAllowedMentions::new());
     ci.create_response(&ctx.http, CreateInteractionResponse::UpdateMessage(msg)).await?;

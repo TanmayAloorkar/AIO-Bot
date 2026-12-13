@@ -76,7 +76,7 @@ async fn birthdays_set_today(pool: PgPool) {
     assert_eq!(get_birthday(&pool, 1, 5).await.unwrap().unwrap().announced_year, Some(2026));
     set_birthday(&pool, 1, 5, 3, 15).await.unwrap();
     let b = get_birthday(&pool, 1, 5).await.unwrap().unwrap();
-    assert_eq!((b.month, b.day, b.announced_year), (3, 15, None), "a changed date can be announced again");
+    assert_eq!((b.month, b.day, b.announced_year), (3, 15, Some(2026)), "setting it again never re-arms this year's announcement");
     set_role_given(&pool, 1, 5, Some(chrono::NaiveDate::from_ymd_opt(2026, 3, 15).unwrap())).await.unwrap();
     assert!(get_birthday(&pool, 1, 5).await.unwrap().unwrap().role_given_on.is_some());
     set_birthday(&pool, 1, 6, 1, 2).await.unwrap();
@@ -106,5 +106,32 @@ async fn polls_votes_and_close(pool: PgPool) {
     assert_eq!(claim_ended_polls(&pool, Utc::now()).await.unwrap().iter().map(|p| p.id).collect::<Vec<_>>(), [t]);
     assert!(claim_ended_polls(&pool, Utc::now()).await.unwrap().is_empty());
     set_poll_message(&pool, id, 99).await.unwrap();
+    let mut late = poll();
+    late.ends_at = Some(Utc::now() - Duration::seconds(5));
+    let l = create_poll(&pool, &late, &by()).await.unwrap();
+    assert!(!set_vote(&pool, l, 5, &[0]).await.unwrap(), "no votes once the end time has passed, even before the tick closes it");
     assert_eq!(get_poll(&pool, id).await.unwrap().unwrap().message_id, Some(99));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn vote_with_is_atomic_and_respects_the_end(pool: PgPool) {
+    let id = create_poll(&pool, &poll(), &by()).await.unwrap();
+    let toggle = |c: &[i32]| if c.contains(&1) { c.iter().copied().filter(|x| *x != 1).collect() } else { [c, &[1]].concat() };
+    let tasks: Vec<_> = (0..2).map(|_| { let p = pool.clone(); tokio::spawn(async move { vote_with(&p, id, 5, |c| if c.contains(&1) { vec![] } else { vec![1] }).await.unwrap() }) }).collect();
+    for t in tasks { assert!(t.await.unwrap().is_some()); }
+    assert!(vote_of(&pool, id, 5).await.unwrap().is_empty(), "two presses of the same option cancel out, none lost");
+    assert_eq!(vote_with(&pool, id, 5, toggle).await.unwrap(), Some(vec![1]));
+    end_poll(&pool, 1, id, None).await.unwrap();
+    assert_eq!(vote_with(&pool, id, 5, toggle).await.unwrap(), None, "closed polls refuse");
+    let mut late = poll();
+    late.ends_at = Some(Utc::now() - Duration::seconds(5));
+    let l = create_poll(&pool, &late, &by()).await.unwrap();
+    assert_eq!(vote_with(&pool, l, 5, toggle).await.unwrap(), None, "past the end time too");
+    let mut a = auto("daily", Utc::now());
+    a.every_mins = None;
+    a.daily_at = Some(540);
+    let aid = save_auto(&pool, &a, &by()).await.unwrap();
+    let t = Utc::now() + Duration::hours(5);
+    set_next_run(&pool, aid, t).await.unwrap();
+    assert_eq!(get_auto(&pool, 1, aid).await.unwrap().unwrap().next_run.timestamp(), t.timestamp());
 }

@@ -266,11 +266,11 @@ pub struct Birthday {
 
 const BDAY_COLS: &str = "guild_id, user_id, month, day, announced_year, role_given_on";
 
-/// Sets (or changes) a member's birthday; a changed date can be announced again this year.
+/// Sets (or changes) a member's birthday. This year's announcement is never re-armed, so a member can't repeat it.
 pub async fn set_birthday(db: &PgPool, guild: i64, user: i64, month: i16, day: i16) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO birthdays (guild_id, user_id, month, day) VALUES ($1,$2,$3,$4) \
-         ON CONFLICT (guild_id, user_id) DO UPDATE SET month = EXCLUDED.month, day = EXCLUDED.day, announced_year = NULL",
+         ON CONFLICT (guild_id, user_id) DO UPDATE SET month = EXCLUDED.month, day = EXCLUDED.day",
     )
     .bind(guild)
     .bind(user)
@@ -389,11 +389,11 @@ pub async fn vote_of(db: &PgPool, poll: i64, user: i64) -> sqlx::Result<Vec<i32>
 /// Stores a member's choices (empty clears them) while the poll is open. False when the poll has ended.
 pub async fn set_vote(db: &PgPool, poll: i64, user: i64, choices: &[i32]) -> sqlx::Result<bool> {
     if choices.is_empty() {
-        sqlx::query("DELETE FROM poll_votes WHERE poll_id = $1 AND user_id = $2 AND EXISTS (SELECT 1 FROM polls WHERE id = $1 AND NOT ended)").bind(poll).bind(user).execute(db).await?;
-        return Ok(sqlx::query_scalar("SELECT NOT ended FROM polls WHERE id = $1").bind(poll).fetch_optional(db).await?.unwrap_or(false));
+        sqlx::query("DELETE FROM poll_votes WHERE poll_id = $1 AND user_id = $2 AND EXISTS (SELECT 1 FROM polls WHERE id = $1 AND NOT ended AND (ends_at IS NULL OR ends_at > now()))").bind(poll).bind(user).execute(db).await?;
+        return Ok(sqlx::query_scalar("SELECT NOT ended AND (ends_at IS NULL OR ends_at > now()) FROM polls WHERE id = $1").bind(poll).fetch_optional(db).await?.unwrap_or(false));
     }
     Ok(sqlx::query(
-        "INSERT INTO poll_votes (poll_id, user_id, choices) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM polls WHERE id = $1 AND NOT ended) \
+        "INSERT INTO poll_votes (poll_id, user_id, choices) SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM polls WHERE id = $1 AND NOT ended AND (ends_at IS NULL OR ends_at > now())) \
          ON CONFLICT (poll_id, user_id) DO UPDATE SET choices = EXCLUDED.choices",
     )
     .bind(poll)
@@ -403,6 +403,31 @@ pub async fn set_vote(db: &PgPool, poll: i64, user: i64, choices: &[i32]) -> sql
     .await?
     .rows_affected()
         > 0)
+}
+
+/// Reads the member's choices, lets `f` compute the new ones and stores them, all under one lock, so two quick presses can't lose a toggle.
+/// `None` when the poll is closed.
+pub async fn vote_with(db: &PgPool, poll: i64, user: i64, f: impl FnOnce(&[i32]) -> Vec<i32>) -> sqlx::Result<Option<Vec<i32>>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("poll:{poll}:{user}")).execute(&mut *tx).await?;
+    let open: Option<bool> = sqlx::query_scalar("SELECT NOT ended AND (ends_at IS NULL OR ends_at > now()) FROM polls WHERE id = $1").bind(poll).fetch_optional(&mut *tx).await?;
+    if open != Some(true) {
+        return Ok(None);
+    }
+    let cur: Vec<i32> = sqlx::query_scalar("SELECT choices FROM poll_votes WHERE poll_id = $1 AND user_id = $2").bind(poll).bind(user).fetch_optional(&mut *tx).await?.unwrap_or_default();
+    let next = f(&cur);
+    if next.is_empty() {
+        sqlx::query("DELETE FROM poll_votes WHERE poll_id = $1 AND user_id = $2").bind(poll).bind(user).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("INSERT INTO poll_votes (poll_id, user_id, choices) VALUES ($1, $2, $3) ON CONFLICT (poll_id, user_id) DO UPDATE SET choices = EXCLUDED.choices").bind(poll).bind(user).bind(&next).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(Some(next))
+}
+
+pub async fn set_next_run(db: &PgPool, id: i64, at: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE auto_messages SET next_run = $2 WHERE id = $1").bind(id).bind(at).execute(db).await?;
+    Ok(())
 }
 
 pub async fn all_votes(db: &PgPool, poll: i64) -> sqlx::Result<Vec<(i64, Vec<i32>)>> {

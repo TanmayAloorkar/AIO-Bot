@@ -56,7 +56,27 @@ pub fn list(tone: Tone, title: &str, intro: Option<&str>, groups: &[(&str, Vec<S
     // Discord rejects empty field values.
     for (name, lines) in groups.iter().filter(|(_, l)| !l.is_empty()) {
         // Discord rejects empty field names too; a zero-width space passes.
-        e = e.field(if name.is_empty() { "\u{200b}" } else { name }, cut(&lines.join("\n"), 1024), false);
+        let mut chunk = String::new();
+        let mut first = true;
+        let push = |e: CreateEmbed, text: &str, first: &mut bool| {
+            let n = if *first && !name.is_empty() { *name } else { "\u{200b}" };
+            *first = false;
+            e.field(n, text.to_string(), false)
+        };
+        for l in lines {
+            let l = cut(l, 1024);
+            if !chunk.is_empty() && chunk.chars().count() + 1 + l.chars().count() > 1024 {
+                e = push(e, &chunk, &mut first);
+                chunk.clear();
+            }
+            if !chunk.is_empty() {
+                chunk.push('\n');
+            }
+            chunk.push_str(&l);
+        }
+        if !chunk.is_empty() {
+            e = push(e, &chunk, &mut first);
+        }
     }
     e
 }
@@ -76,6 +96,17 @@ mod tests {
         let v = serde_json::to_value(e).unwrap();
         assert!(v["fields"].as_array().unwrap().iter().all(|f| !f["name"].as_str().unwrap().is_empty()));
         assert_eq!(v["fields"][1]["name"], "Named");
+    }
+
+    #[test]
+    fn long_lists_are_split_not_cut() {
+        let lines: Vec<String> = (0..20).map(|i| format!("{i:02} {}", "x".repeat(100))).collect();
+        let v = serde_json::to_value(list(Tone::Members, "T", None, &[("Items", lines)])).unwrap();
+        let fields = v["fields"].as_array().unwrap();
+        assert!(fields.len() > 1, "split over several fields");
+        let all: String = fields.iter().map(|f| f["value"].as_str().unwrap()).collect::<Vec<_>>().join("\n");
+        assert!(all.contains("19 xxx"), "last line kept");
+        assert!(fields.iter().all(|f| f["value"].as_str().unwrap().chars().count() <= 1024 && !f["name"].as_str().unwrap().is_empty()));
     }
 
     #[test]

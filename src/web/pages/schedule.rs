@@ -108,7 +108,8 @@ impl TabbedPage for SchedulePage {
                 View {
                     html: row("Auto messages", "Posted on a schedule. A restart posts a missed run once, then follows the schedule.", Some(&format!("{} of 20 messages. Times are server time.", all.len())), &list)
                         + &row(if cur.is_some() { "Edit auto message" } else { "Add or replace" }, "Leave the name empty to change nothing here. A name that exists is replaced.", None, &form),
-                    shown: format!("{all:?}|{}", s.utc_offset_mins),
+                    // Only what staff can edit: the planned run and last message id change on their own as messages post.
+                    shown: format!("{:?}|{}", all.iter().map(|a| (a.id, &a.name, a.channel_id, &a.text, a.embed, &a.title, a.every_mins, a.daily_at, a.delete_previous, a.quiet, a.enabled)).collect::<Vec<_>>(), s.utc_offset_mins),
                     editable: true,
                 }
             }
@@ -200,7 +201,7 @@ impl TabbedPage for SchedulePage {
                 }
                 let Some(ch) = chosen(form, "ac", &chans, all.iter().find(|a| a.id == target).map(|a| a.channel_id)) else { return fail("Pick a channel for the auto message.") };
                 let text = form.get("at").map(|t| t.replace("\r\n", "\n")).unwrap_or_default();
-                let _ = sc::auto_save_core(inv, &name, ch, &get("ak"), &get("av"), &text, on(form, "ae"), &get("ai"), on(form, "ad"), on(form, "aq")).await?;
+                let _ = sc::auto_save_core(inv, target, &name, ch, &get("ak"), &get("av"), &text, on(form, "ae"), &get("ai"), on(form, "ad"), on(form, "aq")).await?;
                 sc::auto_enable_core(inv, &name, on(form, "an_on")).await?;
                 done.push(format!("Auto message saved: {}", name.to_lowercase()));
             }
@@ -217,7 +218,9 @@ impl TabbedPage for SchedulePage {
                 let message = get("bm");
                 let enabled = on(form, "be");
                 if enabled != s.birthday_enabled || channel != s.birthday_channel || role != s.birthday_role || hour.is_some_and(|h| h != s.birthday_hour) || message != s.birthday_text {
-                    let _ = sc::birthday_settings_core(inv, Some(enabled), channel, Some(role), hour, Some(&message)).await?;
+                    // An unchanged role is not passed: a role deleted since would otherwise make the whole tab unsavable.
+                    let role_arg = if role == s.birthday_role { None } else { Some(role) };
+                    let _ = sc::birthday_settings_core(inv, Some(enabled), channel, role_arg, hour, Some(&message)).await?;
                     done.push("Birthday settings saved".into());
                 }
             }

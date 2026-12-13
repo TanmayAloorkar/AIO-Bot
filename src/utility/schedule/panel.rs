@@ -326,8 +326,15 @@ pub async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteractio
                 }
             }
             SId::Modal(SKind::Quiet, _) => {
-                if !get(2).is_empty() {
-                    let o = get(2).parse::<i32>().map_err(|_| UserError("The UTC offset is a number of minutes, like 330 or -300.".into()))?;
+                // Check everything first, so a bad window doesn't leave the offset changed.
+                let offset = if get(2).is_empty() { None } else { Some(get(2).parse::<i32>().map_err(|_| UserError("The UTC offset is a number of minutes, like 330 or -300.".into()))?) };
+                if offset.is_some_and(|o| !crate::utility::schedule::logic::valid_offset(o)) {
+                    return Err(UserError("The UTC offset is between -720 and +840 minutes.".into()).into());
+                }
+                if crate::utility::schedule::logic::parse_hhmm(&get(0))? == crate::utility::schedule::logic::parse_hhmm(&get(1))? {
+                    return Err(UserError("Quiet hours need different start and end times.".into()).into());
+                }
+                if let Some(o) = offset {
                     let _ = sc::timezone_core(&inv, o).await?;
                 }
                 sc::quiet_set_core(&inv, &get(0), &get(1)).await
@@ -335,7 +342,10 @@ pub async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteractio
             SId::Modal(SKind::Reminders, _) => sc::remind_core(&inv, mi.channel_id.get() as i64, &get(0), &v.get(1).cloned().unwrap_or_default()).await,
             SId::Modal(SKind::Autos, ch) => {
                 let (kind, value) = schedule_of(&get(1));
-                sc::auto_save_core(&inv, &get(0), ch, kind, &value, v.get(2).map_or("", |s| s.as_str()), false, "", false, true).await
+                // An existing name keeps its embed, title and other options; only the channel, schedule and text change.
+                let old = crate::utility::schedule::store::auto_by_name(&inv.data.db, inv.guild_id.get() as i64, &get(0).to_lowercase()).await?;
+                let (embed, title, delete_previous, quiet) = old.map_or((false, String::new(), false, true), |o| (o.embed, o.title, o.delete_previous, o.quiet));
+                sc::auto_save_core(&inv, 0, &get(0), ch, kind, &value, v.get(2).map_or("", |s| s.as_str()), embed, &title, delete_previous, quiet).await
             }
             SId::Modal(SKind::Polls, ch) => {
                 let kind = match get(2).to_lowercase().as_str() {

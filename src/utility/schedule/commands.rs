@@ -35,6 +35,10 @@ pub async fn timezone_core(inv: &Invoker<'_>, offset_mins: i32) -> Result<Create
     let mut s = store::settings(&inv.data.db, gid(inv)).await?;
     s.utc_offset_mins = offset_mins;
     store::save_settings(&inv.data.db, &s, &inv.by()).await?;
+    // Daily messages follow the clock, so their next run moves with the offset.
+    for a in store::auto_messages(&inv.data.db, gid(inv)).await?.into_iter().filter(|a| a.daily_at.is_some()) {
+        store::set_next_run(&inv.data.db, a.id, logic::next_run(a.every_mins, a.daily_at, Utc::now(), offset_mins)).await?;
+    }
     let now = logic::server_time(Utc::now(), offset_mins);
     Ok(reply::done(Tone::Config, "Server time set", &[("UTC offset", format!("{offset_mins} minutes")), ("Server time now", now.format("%H:%M").to_string())], Some("There's no daylight saving: change it when the clocks change.")))
 }
@@ -95,12 +99,21 @@ pub async fn time_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
 // ---- Auto messages ----
 
 #[allow(clippy::too_many_arguments)]
-pub async fn auto_save_core(inv: &Invoker<'_>, name: &str, channel: i64, kind: &str, value: &str, text: &str, embed: bool, title: &str, delete_previous: bool, quiet: bool) -> Result<CreateEmbed, Error> {
+pub async fn auto_save_core(inv: &Invoker<'_>, id: i64, name: &str, channel: i64, kind: &str, value: &str, text: &str, embed: bool, title: &str, delete_previous: bool, quiet: bool) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
     let (every, daily) = logic::parse_schedule(kind, value)?;
     let name = name.trim().to_lowercase();
     let s = store::settings(&inv.data.db, gid(inv)).await?;
-    let old = store::auto_by_name(&inv.data.db, gid(inv), &name).await?;
+    // Edits from the dashboard come by id (so a rename renames); everything else by name.
+    let old = if id != 0 { store::get_auto(&inv.data.db, gid(inv), id).await? } else { store::auto_by_name(&inv.data.db, gid(inv), &name).await? };
+    if id != 0 && old.is_none() {
+        return refuse("That auto message no longer exists.");
+    }
+    if let (Some(o), Some(same)) = (&old, store::auto_by_name(&inv.data.db, gid(inv), &name).await?) {
+        if same.id != o.id {
+            return refuse("Another auto message already has that name.");
+        }
+    }
     let all = store::auto_messages(&inv.data.db, gid(inv)).await?;
     if old.is_none() && all.len() >= MAX_AUTO {
         return refuse("At most 20 auto messages. Remove one first.");
@@ -118,7 +131,11 @@ pub async fn auto_save_core(inv: &Invoker<'_>, name: &str, channel: i64, kind: &
         delete_previous,
         quiet,
         enabled: old.as_ref().is_none_or(|o| o.enabled),
-        next_run: logic::next_run(every, daily, Utc::now(), s.utc_offset_mins),
+        // Saving without changing the schedule keeps the run that is already planned.
+        next_run: match &old {
+            Some(o) if (o.every_mins, o.daily_at) == (every, daily) => o.next_run,
+            _ => logic::next_run(every, daily, Utc::now(), s.utc_offset_mins),
+        },
         last_message_id: old.as_ref().and_then(|o| o.last_message_id),
     };
     logic::validate_auto(&a)?;
@@ -391,7 +408,7 @@ async fn auto_add(
         ScheduleKind::Every => "every",
         ScheduleKind::Daily => "daily",
     };
-    reply::send(ctx, auto_save_core(&Invoker::from_poise(ctx)?, &name, channel.id.get() as i64, kind, &when, &text.replace("\\n", "\n"), embed.unwrap_or(false), &title.unwrap_or_default(), delete_previous.unwrap_or(false), quiet.unwrap_or(true)).await?).await
+    reply::send(ctx, auto_save_core(&Invoker::from_poise(ctx)?, 0, &name, channel.id.get() as i64, kind, &when, &text.replace("\\n", "\n"), embed.unwrap_or(false), &title.unwrap_or_default(), delete_previous.unwrap_or(false), quiet.unwrap_or(true)).await?).await
 }
 
 /// Remove an auto message.
