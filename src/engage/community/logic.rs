@@ -5,7 +5,7 @@ use crate::utility::community::logic::parse_questions;
 use crate::utility::roles::logic::cut;
 use crate::UserError;
 use chrono::{DateTime, Datelike, Duration as Span, Timelike, Utc};
-use poise::serenity_prelude::{ButtonStyle, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor, CreateEmbedFooter, CreateInputText, CreateModal, InputTextStyle};
+use poise::serenity_prelude::{ButtonStyle, PermissionOverwrite, PermissionOverwriteType, Permissions, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor, CreateEmbedFooter, CreateInputText, CreateModal, InputTextStyle};
 use std::time::Duration;
 
 pub const MAX_ANNOUNCE_CHANNELS: usize = 5;
@@ -13,6 +13,8 @@ pub const MAX_QUESTIONS: i64 = 200;
 pub const MAX_SUBS: i64 = 2000;
 pub const MAIL_GAP: Duration = Duration::from_millis(1100);
 pub const STAR_MAX: i32 = 25;
+/// One mail being sent plus one waiting; more are dropped so a burst of posts can't flood DMs.
+pub const MAIL_QUEUE_MAX: usize = 2;
 
 fn bad<T>(m: &str) -> Result<T, UserError> {
     Err(UserError(m.into()))
@@ -156,6 +158,45 @@ pub fn intro_button() -> CreateActionRow {
 }
 
 // ---- Starboard ----
+
+/// Emoji compared without the variation selector (phone keyboards add it, Discord names often don't).
+pub fn norm_emoji(e: &str) -> String {
+    e.trim().replace('\u{fe0f}', "")
+}
+
+/// Whether everyone can see a channel: the @everyone base permissions with that role's overwrite on the channel applied.
+pub fn everyone_can_view(base: Permissions, overwrites: &[PermissionOverwrite], guild: u64) -> bool {
+    if base.contains(Permissions::ADMINISTRATOR) {
+        return true;
+    }
+    let mut p = base;
+    if let Some(o) = overwrites.iter().find(|o| o.kind == PermissionOverwriteType::Role(guild.into())) {
+        p.remove(o.deny);
+        p.insert(o.allow);
+    }
+    p.contains(Permissions::VIEW_CHANNEL)
+}
+
+/// Lines kept to `max`, with a closing "and N more" line.
+pub fn capped(lines: Vec<String>, max: usize) -> Vec<String> {
+    if lines.len() <= max {
+        return lines;
+    }
+    let more = lines.len() - max;
+    let mut v: Vec<String> = lines.into_iter().take(max).collect();
+    v.push(format!("…and {more} more. The dashboard shows all of them."));
+    v
+}
+
+/// Another mail may start when fewer than the queue limit are running or waiting.
+pub fn mail_admit(in_flight: usize) -> bool {
+    in_flight < MAIL_QUEUE_MAX
+}
+
+/// A mail needs some text or a file to be worth a DM.
+pub fn mail_has_content(text: &str, attachments: usize) -> bool {
+    !text.trim().is_empty() || attachments > 0
+}
 
 pub fn validate_emoji(e: &str) -> Result<(), UserError> {
     let e = e.trim();
@@ -365,6 +406,36 @@ mod tests {
         assert!(validate_emoji("⭐").is_ok() && validate_emoji("").is_err() && validate_emoji("a").is_err() && validate_emoji("<:x:1>").is_err() && validate_emoji(":star:").is_err());
         assert!(validate_threshold(0).is_err() && validate_threshold(26).is_err() && validate_threshold(25).is_ok());
         assert_eq!(star_header("⭐", 4, 12), "⭐ **4** <#12>");
+    }
+
+    #[test]
+    fn emoji_compare_ignores_the_variation_selector() {
+        assert_eq!(norm_emoji("⭐\u{fe0f}"), norm_emoji("⭐"));
+        assert_eq!(norm_emoji(" ❤\u{fe0f} "), "❤");
+    }
+
+    #[test]
+    fn private_channels_are_not_public() {
+        let view = Permissions::VIEW_CHANNEL | Permissions::SEND_MESSAGES;
+        let deny = PermissionOverwrite { allow: Permissions::empty(), deny: Permissions::VIEW_CHANNEL, kind: PermissionOverwriteType::Role(5.into()) };
+        let allow = PermissionOverwrite { allow: Permissions::VIEW_CHANNEL, deny: Permissions::empty(), kind: PermissionOverwriteType::Role(5.into()) };
+        let other = PermissionOverwrite { allow: Permissions::empty(), deny: Permissions::VIEW_CHANNEL, kind: PermissionOverwriteType::Role(9.into()) };
+        assert!(everyone_can_view(view, &[], 5));
+        assert!(!everyone_can_view(view, &[deny], 5), "mod-only chat");
+        assert!(everyone_can_view(view, &[other], 5), "another role's deny doesn't hide it from everyone");
+        assert!(everyone_can_view(Permissions::SEND_MESSAGES, &[allow], 5), "an allow on the channel makes it visible");
+        assert!(!everyone_can_view(Permissions::SEND_MESSAGES, &[], 5));
+    }
+
+    #[test]
+    fn long_lists_are_capped_and_mail_bursts_limited() {
+        let l: Vec<String> = (0..50).map(|i| i.to_string()).collect();
+        assert_eq!(capped(l.clone(), 60).len(), 50);
+        let c = capped(l, 40);
+        assert_eq!(c.len(), 41);
+        assert!(c[40].contains("10 more"));
+        assert!(mail_admit(0) && mail_admit(1) && !mail_admit(2));
+        assert!(!mail_has_content("  ", 0) && mail_has_content("", 1) && mail_has_content("hi", 0));
     }
 
     #[test]

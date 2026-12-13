@@ -163,7 +163,7 @@ pub async fn question_list_view(inv: &Invoker<'_>, kind: &str) -> Result<CreateE
     require_manage_server(inv).await?;
     let kind = logic::validate_kind(kind)?;
     let all = store::questions(&inv.data.db, gid(inv), kind).await?;
-    let lines: Vec<String> = all.iter().map(|q| format!("`#{}` {}{}", q.id, if q.used { "✓ " } else { "" }, cut(q.text.clone(), 90))).collect();
+    let lines: Vec<String> = logic::capped(all.iter().map(|q| format!("`#{}` {}{}", q.id, if q.used { "✓ " } else { "" }, cut(q.text.clone(), 90))).collect(), 40);
     let intro = if lines.is_empty() { "No questions yet. Add one with /question add." } else { "✓ means already used in this round." };
     Ok(reply::list(Tone::Panel, &format!("Questions: {kind}"), Some(intro), &[(&format!("{} of {MAX_QUESTIONS}", all.len()), lines)]))
 }
@@ -232,6 +232,10 @@ pub async fn intro_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, channel:
     if role == Some(gid(inv)) {
         return refuse("Pick a specific role.");
     }
+    // The role is handed out to anyone who introduces themselves, so it gets the same checks as auto roles.
+    if let Some(r) = role {
+        crate::utility::members::commands::check_roles(inv, &[r]).await?;
+    }
     change(inv, |s| {
         s.intro_enabled = enabled.unwrap_or(s.intro_enabled);
         s.intro_channel = channel.or(s.intro_channel);
@@ -270,13 +274,16 @@ pub async fn intro_submit_core(inv: &Invoker<'_>, answers: &[String]) -> Result<
     if quarantined(inv).await {
         return refuse("You can't introduce yourself while you're in quarantine.");
     }
+    if answers.len() != logic::parse_prompts(&s.intro_prompts)?.0.len() {
+        return refuse("The prompts changed while you were writing. Press the button again.");
+    }
     let embed = logic::intro_embed(&inv.user.name, &inv.user.face(), &s.intro_prompts, answers);
     let ch = ChannelId::new(channel as u64);
     let user = inv.user.id.get() as i64;
     let old = store::get_intro(&inv.data.db, gid(inv), user).await?;
     let mut posted: Option<MessageId> = None;
     if let Some(o) = &old {
-        if ch.edit_message(&inv.ctx.http, MessageId::new(o.message_id as u64), EditMessage::new().embed(embed.clone())).await.is_ok() {
+        if ChannelId::new(o.channel_id as u64).edit_message(&inv.ctx.http, MessageId::new(o.message_id as u64), EditMessage::new().embed(embed.clone())).await.is_ok() {
             posted = Some(MessageId::new(o.message_id as u64));
         }
     }
@@ -293,7 +300,10 @@ pub async fn intro_submit_core(inv: &Invoker<'_>, answers: &[String]) -> Result<
     };
     store::save_intro(&inv.data.db, gid(inv), user, channel, id.get() as i64).await?;
     if let (true, Some(role)) = (first && old.is_none(), s.intro_role) {
-        let _ = inv.ctx.http.add_member_role(inv.guild_id, inv.user.id, RoleId::new(role as u64), Some("Introduced themselves")).await;
+        // Re-checked now: the role may have gained staff permissions since it was chosen.
+        if crate::utility::members::commands::check_roles(inv, &[role]).await.is_ok() {
+            let _ = inv.ctx.http.add_member_role(inv.guild_id, inv.user.id, RoleId::new(role as u64), Some("Introduced themselves")).await;
+        }
     }
     Ok(reply::done(Tone::Members, if first { "Introduction posted" } else { "Introduction updated" }, &[("Channel", format!("<#{channel}>"))], None))
 }
@@ -324,12 +334,13 @@ pub async fn starboard_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, chan
     if let Some(e) = emoji {
         logic::validate_emoji(e)?;
     }
+    let emoji = emoji.map(logic::norm_emoji);
     change(inv, |s| {
         s.star_enabled = enabled.unwrap_or(s.star_enabled);
         s.star_channel = channel.or(s.star_channel);
         s.star_threshold = threshold.map_or(s.star_threshold, |t| t as i32);
         if let Some(e) = emoji {
-            s.star_emoji = e.trim().to_string();
+            s.star_emoji = e;
         }
         need(!s.star_enabled || s.star_channel.is_some(), "a starboard channel")
     })

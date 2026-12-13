@@ -168,7 +168,12 @@ impl TabbedPage for EngagePage {
                     }
                 }
                 let kind = if get("qk") == "weekly" { "weekly" } else { "daily" };
-                for line in form.get("qa").map(String::as_str).unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let lines: Vec<&str> = form.get("qa").map(String::as_str).unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+                // Check every line before adding any, so a bad one doesn't leave half of them added.
+                for line in &lines {
+                    crate::engage::community::logic::validate_question(line)?;
+                }
+                for line in lines {
                     let _ = cc::question_add_core(inv, kind, line).await?;
                     done.push("Question added".into());
                 }

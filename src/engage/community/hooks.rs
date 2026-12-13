@@ -11,12 +11,14 @@ use poise::serenity_prelude::{
     self as serenity, AutoArchiveDuration, ChannelId, CreateActionRow, CreateAllowedMentions, CreateButton, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
     CreateMessage, CreateThread, EditMessage, Message, MessageType, Reaction, ReactionType, RoleId, UserId,
 };
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 
 static CFG: RwLock<Option<(Instant, Arc<EngageSettings>)>> = RwLock::const_new(None);
 static MAIL_LOCK: Mutex<()> = Mutex::const_new(());
+static MAIL_JOBS: AtomicUsize = AtomicUsize::new(0);
 
 /// The settings, cached for 20 seconds (and dropped when they change).
 pub async fn cfg(data: &Data) -> Option<Arc<EngageSettings>> {
@@ -120,15 +122,30 @@ async fn send_mail(ctx: &serenity::Context, data: &Data, guild: serenity::GuildI
     if !can {
         return;
     }
+    if !logic::mail_has_content(&msg.content, msg.attachments.len()) {
+        return;
+    }
+    // One mail running plus one waiting; a burst of posts beyond that is dropped rather than queued for hours.
+    if !logic::mail_admit(MAIL_JOBS.fetch_add(1, Ordering::SeqCst)) {
+        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
+        tracing::warn!("engage: too many mails at once, dropping this one");
+        return;
+    }
     let subs = store::subscribers(&data.db, guild.get() as i64).await.unwrap_or_default();
     if subs.is_empty() {
+        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
         return;
     }
     let embed = logic::mail_embed(&msg.author.name, &msg.content, msg.attachments.first().map(|a| a.url.as_str()));
     let link = msg.link();
-    let (ctx, data) = (ctx.clone(), data.clone());
+    let (ctx, data, source) = (ctx.clone(), data.clone(), (msg.channel_id, msg.id));
     tokio::spawn(async move {
         let _turn = MAIL_LOCK.lock().await;
+        // A mail deleted while it waited (a typo, a mistake) is not sent.
+        if source.0.message(&ctx.http, source.1).await.is_err() {
+            MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         for u in subs {
             let m = CreateMessage::new().embed(embed.clone()).components(vec![CreateActionRow::Buttons(vec![CreateButton::new_link(link.clone()).label("Open in server")])]);
             let res = async {
@@ -143,6 +160,7 @@ async fn send_mail(ctx: &serenity::Context, data: &Data, guild: serenity::GuildI
             }
             tokio::time::sleep(MAIL_GAP).await;
         }
+        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
@@ -161,7 +179,7 @@ pub async fn on_reaction(ctx: &serenity::Context, data: &Data, r: &Reaction) {
     if !s.star_enabled || s.star_channel.is_none() || s.star_channel == Some(r.channel_id.get() as i64) {
         return;
     }
-    if !matches!(&r.emoji, ReactionType::Unicode(e) if *e == s.star_emoji) {
+    if !matches!(&r.emoji, ReactionType::Unicode(e) if logic::norm_emoji(e) == logic::norm_emoji(&s.star_emoji)) {
         return;
     }
     if let Err(e) = refresh_star(ctx, data, &s, r).await {
@@ -171,14 +189,20 @@ pub async fn on_reaction(ctx: &serenity::Context, data: &Data, r: &Reaction) {
 
 async fn refresh_star(ctx: &serenity::Context, data: &Data, s: &EngageSettings, r: &Reaction) -> Result<(), Error> {
     let guild = data.home_guild;
-    if ctx.cache.guild(guild).is_some_and(|g| g.channels.get(&r.channel_id).is_some_and(|c| c.nsfw)) {
+    // Only messages everyone can read, outside NSFW channels, are copied to a public channel. Unknown channels fail closed.
+    let public = ctx.cache.guild(guild).is_some_and(|g| {
+        let source = g.channels.get(&r.channel_id).or_else(|| g.threads.iter().find(|t| t.id == r.channel_id).and_then(|t| t.parent_id).and_then(|p| g.channels.get(&p)));
+        let base = g.roles.get(&serenity::RoleId::new(guild.get())).map_or(serenity::Permissions::empty(), |e| e.permissions);
+        source.is_some_and(|c| !c.nsfw && Some(c.id.get() as i64) != s.star_channel && logic::everyone_can_view(base, &c.permission_overwrites, guild.get()))
+    });
+    if !public {
         return Ok(());
     }
     let msg = r.message(&ctx.http).await?;
     if msg.author.bot {
         return Ok(());
     }
-    let users = msg.reaction_users(&ctx.http, ReactionType::Unicode(s.star_emoji.clone()), Some(100), None::<UserId>).await?;
+    let users = msg.reaction_users(&ctx.http, r.emoji.clone(), Some(100), None::<UserId>).await?;
     let reactors: Vec<(u64, bool)> = users.iter().map(|u| (u.id.get(), u.bot)).collect();
     let count = logic::star_count(&reactors, msg.author.id.get());
     let source = msg.id.get() as i64;
