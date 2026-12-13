@@ -15,7 +15,7 @@ async fn first_get_creates_defaults_and_ladder(pool: PgPool) {
 async fn ladder_not_reseeded_after_admin_clears_it(pool: PgPool) {
     get_or_create(&pool, 1).await.unwrap();
     for n in [3, 5, 7] {
-        assert!(remove_rule(&pool, 1, n).await.unwrap());
+        assert!(remove_rule(&pool, 1, n, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     }
     get_or_create(&pool, 1).await.unwrap();
     assert!(list_rules(&pool, 1).await.unwrap().is_empty());
@@ -28,7 +28,7 @@ async fn save_round_trips(pool: PgPool) {
     s.warn_decay_enabled = true;
     s.warn_decay_days = 14;
     s.filtered_words = vec!["bad".into()];
-    save(&pool, &s).await.unwrap();
+    save(&pool, &s, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     let r = get_or_create(&pool, 1).await.unwrap();
     assert_eq!(r.mod_roles, vec![10, 11]);
     assert!(r.warn_decay_enabled);
@@ -49,7 +49,7 @@ async fn panel_ids_default_none_and_round_trip(pool: PgPool) {
     assert_eq!((s.panel_channel_id, s.panel_message_id), (None, None));
     s.panel_channel_id = Some(1);
     s.panel_message_id = Some(2);
-    save(&pool, &s).await.unwrap();
+    save(&pool, &s, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     let r = get_or_create(&pool, 1).await.unwrap();
     assert_eq!((r.panel_channel_id, r.panel_message_id), (Some(1), Some(2)));
 }

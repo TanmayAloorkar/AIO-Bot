@@ -137,7 +137,20 @@ pub enum Health {
     Ok,
 }
 
-pub type HealthLine = (Health, String, String);
+/// Where a health problem is fixed; the dashboard links there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixPage {
+    Permissions,
+    Safety,
+    AutoMod,
+    Protection,
+    Staff,
+    Logs,
+    DiscordPortal,
+}
+
+/// Status, label, text, and the page that fixes it (`None`: fixed in Discord's own server settings).
+pub type HealthLine = (Health, String, String, Option<FixPage>);
 
 const DANGEROUS: Permissions = Permissions::ADMINISTRATOR
     .union(Permissions::MANAGE_GUILD)
@@ -152,34 +165,34 @@ pub fn health_lines(h: &HealthInput) -> (Vec<HealthLine>, Vec<HealthLine>) {
     use Health::{Bad, Ok, Warn};
     let mut probs: Vec<HealthLine> = vec![];
     if h.everyone_perms.intersects(DANGEROUS) {
-        probs.push((Bad, "@everyone has dangerous permissions".into(), "Everyone in the server can use them. Remove them from @everyone.".into()));
+        probs.push((Bad, "@everyone has dangerous permissions".into(), "Everyone in the server can use them. Remove them from @everyone.".into(), None));
     }
     for (name, perms, is_mod) in &h.roles {
         if !is_mod && perms.contains(Permissions::ADMINISTRATOR) {
-            probs.push((Bad, format!("{name} has Administrator"), "It is not a mod role. Check who holds it.".into()));
+            probs.push((Bad, format!("{name} has Administrator"), "It is not a mod role. Check who holds it.".into(), None));
         }
     }
     if h.unmoderatable > 0 {
-        probs.push((Warn, "Members the bot cannot moderate".into(), format!("{} members sit above the bot's top role.", h.unmoderatable)));
+        probs.push((Warn, "Members the bot cannot moderate".into(), format!("{} members sit above the bot's top role.", h.unmoderatable), None));
     }
     if !h.bot_missing.is_empty() {
-        probs.push((Bad, "Bot is missing permissions".into(), h.bot_missing.join(", ")));
+        probs.push((Bad, "Bot is missing permissions".into(), h.bot_missing.join(", "), None));
     }
     if h.bot_not_top {
-        probs.push((Warn, "Bot role is not at the top of the role list (anti-nuke can't stop people above it)".into(), "Drag the bot's role to the top in server settings.".into()));
+        probs.push((Warn, "Bot role is not at the top of the role list (anti-nuke can't stop people above it)".into(), "Drag the bot's role to the top in server settings.".into(), None));
     }
 
-    let line = |bad: bool, title: &str, good: &str, fix: &str| {
-        if bad { (Warn, title.to_string(), fix.to_string()) } else { (Ok, title.to_string(), good.to_string()) }
+    let line = |bad: bool, title: &str, good: &str, fix: &str, page: Option<FixPage>| {
+        if bad { (Warn, title.to_string(), fix.to_string(), page) } else { (Ok, title.to_string(), good.to_string(), page) }
     };
     let setup = vec![
-        line(h.mod_roles.is_empty(), "Mod roles", &h.mod_roles.join(", "), "None set. Use /config mod-role."),
-        line(!h.unset_logs.is_empty(), "Log channels", "All set.", &format!("Not set: {}", h.unset_logs.join(", "))),
-        line(!h.mfa_required, "2FA for moderators", "Required.", "Not required for moderator actions."),
-        line(!h.verification_level_medium_or_higher, "Verification level", "Medium or higher.", "Below medium. Raise it in server settings."),
-        line(h.admin_members > 5, "Administrators", &format!("{} roles, {} members.", h.admin_roles, h.admin_members), &format!("{} members have Administrator.", h.admin_members)),
-        line(h.verify_on_without_quarantine, "Quarantine for verification", "Ready.", "Verification is on but no quarantine role is set."),
-        line(h.lockdown_channels_empty, "Lockdown channels", "Set.", "No lockdown channels set."),
+        line(h.mod_roles.is_empty(), "Mod roles", &h.mod_roles.join(", "), "None set. Use /config mod-role.", Some(FixPage::Permissions)),
+        line(!h.unset_logs.is_empty(), "Log channels", "All set.", &format!("Not set: {}", h.unset_logs.join(", ")), Some(FixPage::Logs)),
+        line(!h.mfa_required, "2FA for moderators", "Required.", "Not required for moderator actions.", None),
+        line(!h.verification_level_medium_or_higher, "Verification level", "Medium or higher.", "Below medium. Raise it in server settings.", None),
+        line(h.admin_members > 5, "Administrators", &format!("{} roles, {} members.", h.admin_roles, h.admin_members), &format!("{} members have Administrator.", h.admin_members), None),
+        line(h.verify_on_without_quarantine, "Quarantine for verification", "Ready.", "Verification is on but no quarantine role is set.", Some(FixPage::Safety)),
+        line(h.lockdown_channels_empty, "Lockdown channels", "Set.", "No lockdown channels set.", Some(FixPage::Safety)),
     ];
     (probs, setup)
 }
@@ -314,6 +327,24 @@ mod tests {
             bot_missing: vec![],
             bot_not_top: false,
         }
+    }
+
+    #[test]
+    fn health_lines_carry_targets() {
+        let mut h = good();
+        h.mod_roles.clear();
+        h.unset_logs = vec!["mod"];
+        h.lockdown_channels_empty = true;
+        let (_, setup) = health_lines(&h);
+        let target = |t: &str| setup.iter().find(|l| l.1 == t).map(|l| l.3);
+        assert_eq!(target("Mod roles"), Some(Some(FixPage::Permissions)));
+        assert_eq!(target("Log channels"), Some(Some(FixPage::Logs)));
+        assert_eq!(target("Lockdown channels"), Some(Some(FixPage::Safety)));
+        assert_eq!(target("2FA for moderators"), Some(None));
+        let staff = crate::staff::logic::StaffHealth { modmail_on: true, no_modmail_roles: true, modmail_channel_missing: false, staff_channel_missing: false, category_no_manage: false, standby_role_above_bot: false, standby_excess: Permissions::empty(), presence_ok: false };
+        let lines = crate::staff::logic::staff_health(&staff);
+        assert_eq!(lines.iter().find(|l| l.2.contains("no modmail role")).map(|l| l.3), Some(Some(FixPage::Staff)));
+        assert_eq!(lines.iter().find(|l| l.2.contains("Presence Intent")).map(|l| l.3), Some(Some(FixPage::DiscordPortal)));
     }
 
     #[test]

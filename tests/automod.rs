@@ -33,28 +33,28 @@ async fn rules_default_off_and_save(pool: PgPool) {
     c.enabled = true;
     c.ignored_roles = vec![9];
     c.ignored_channels = vec![4, 5];
-    save_rule(&pool, 1, &c).await.unwrap();
+    save_rule(&pool, 1, &c, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(get_rules(&pool, 1).await.unwrap().iter().find(|r| r.kind == RuleKind::AllCaps).unwrap(), &c);
     assert!(get_rules(&pool, 2).await.unwrap().iter().all(|r| !r.enabled));
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn words_crud(pool: PgPool) {
-    let added = add_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Wildcard, "*scam*"), w(WordKind::Whole, "bad")]).await.unwrap();
+    let added = add_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Wildcard, "*scam*"), w(WordKind::Whole, "bad")], &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(added, 2);
     assert_eq!(list_words(&pool, 1).await.unwrap().len(), 2);
-    assert_eq!(remove_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Whole, "nope")]).await.unwrap(), 1);
+    assert_eq!(remove_words(&pool, 1, &[w(WordKind::Whole, "bad"), w(WordKind::Whole, "nope")], &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap(), 1);
     assert_eq!(list_words(&pool, 1).await.unwrap(), vec![w(WordKind::Wildcard, "*scam*")]);
     assert!(list_words(&pool, 2).await.unwrap().is_empty());
 }
 
 #[sqlx::test(migrations = "./migrations")]
 async fn sites_crud(pool: PgPool) {
-    assert!(add_site(&pool, 1, "youtube.com").await.unwrap());
-    assert!(!add_site(&pool, 1, "youtube.com").await.unwrap());
+    assert!(add_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!add_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     assert_eq!(list_sites(&pool, 1).await.unwrap(), vec!["youtube.com".to_string()]);
-    assert!(remove_site(&pool, 1, "youtube.com").await.unwrap());
-    assert!(!remove_site(&pool, 1, "youtube.com").await.unwrap());
+    assert!(remove_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!remove_site(&pool, 1, "youtube.com", &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -62,4 +62,14 @@ async fn scam_domains_replace(pool: PgPool) {
     save_scam_domains(&pool, &["a.com".into(), "b.com".into()]).await.unwrap();
     save_scam_domains(&pool, &["c.com".into(), "c.com".into()]).await.unwrap();
     assert_eq!(load_scam_domains(&pool).await.unwrap(), vec!["c.com".to_string()]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn count_hit_accumulates(pool: PgPool) {
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap();
+    count_hit(&pool, 1, &[RuleKind::FastMessages], day).await.unwrap();
+    count_hit(&pool, 1, &[RuleKind::FastMessages, RuleKind::Links], day).await.unwrap();
+    let rows: Vec<(String, i32)> = sqlx::query_as("SELECT kind, hits FROM automod_hits WHERE guild_id = 1 ORDER BY kind").fetch_all(&pool).await.unwrap();
+    assert_eq!(rows, vec![(RuleKind::FastMessages.as_str().to_string(), 2), (RuleKind::Links.as_str().to_string(), 1)]);
+    assert_eq!(prune_hits(&pool, day + chrono::Duration::days(1)).await.unwrap(), 2);
 }

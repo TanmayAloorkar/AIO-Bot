@@ -1,5 +1,6 @@
 //! Config panel: sub-views, selects and pop-ups. Every save goes through a `config_core` function,
 //! which re-checks Manage Server, so a stale or forwarded panel cannot change settings.
+use crate::moderation::access::CommandKey;
 use super::flows::{modal_values, msg, outcome_of, show_views, stale, STALE};
 use super::id::{log_cat, log_tok, Category, ConfigId, Form, Page, PanelId};
 use super::view;
@@ -130,6 +131,12 @@ async fn page(inv: &Invoker<'_>, p: Page) -> Result<Views, Error> {
             let sel = CreateSelectMenu::new(PanelId::Config(ConfigId::Roles(which)).encode(), kind).placeholder("Choose roles").min_values(0).max_values(ROLES_MAX as u8);
             let desc = format!("Current: {}\n\nPick the roles below. The list is saved as soon as you choose; clear it to empty the list.", role_mentions(ids));
             (config_embed(title, desc), vec![CreateActionRow::SelectMenu(sel), back])
+        }
+        Page::Permissions => {
+            let o = crate::moderation::access::load(db, gid).await?;
+            let options = CommandKey::ALL.iter().map(|k| (k.label().to_string(), k.token().to_string())).collect();
+            let desc = format!("{}\n\nPick a command to choose which mod roles may run it. Administrators and members with the Discord permission always can.", core::permissions_lines(&o, &s.mod_roles));
+            (config_embed("🎚️ Command access", desc), vec![string_menu(ConfigId::PermCmd, "Choose a command", options), back])
         }
         Page::Logs => {
             let set = logging::list(db, gid).await?;
@@ -423,9 +430,35 @@ pub async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIn
             let ComponentInteractionDataKind::ChannelSelect { values } = &ci.data.kind else { return stale(ctx, ci).await };
             finish(ctx, ci, id, lockdown::set_channels_core(&inv, values)).await?;
         }
+        ConfigId::PermCmd => {
+            let Some(cmd) = single(ci).and_then(|v| CommandKey::parse(&v)) else { return stale(ctx, ci).await };
+            let v = perm_prompt(&inv, cmd).await.unwrap_or_else(|e| (outcome_of(id, false, Err(e)), vec![view::config_back_row()]));
+            ci.create_response(&ctx.http, show_views(in_ephemeral, v)).await?;
+        }
+        ConfigId::PermRoles(cmd) => {
+            let ComponentInteractionDataKind::RoleSelect { values } = &ci.data.kind else { return stale(ctx, ci).await };
+            finish(ctx, ci, id, core::permissions_set(&inv, cmd, values.clone())).await?;
+        }
+        ConfigId::PermReset(cmd) => finish(ctx, ci, id, core::permissions_reset(&inv, cmd)).await?,
         ConfigId::DmText(_) | ConfigId::Submit(_) => return stale(ctx, ci).await,
     }
     Ok(())
+}
+
+/// One command's role select, pre-filled with the roles that may run it now.
+async fn perm_prompt(inv: &Invoker<'_>, cmd: CommandKey) -> Result<Views, Error> {
+    require_manage_server(inv).await?;
+    let gid = inv.guild_id.get() as i64;
+    let s = settings::get_or_create(&inv.data.db, gid).await?;
+    let o = crate::moderation::access::load(&inv.data.db, gid).await?;
+    let now = crate::moderation::access::roles_for(&o, cmd, &s.mod_roles);
+    roles_fit(s.mod_roles.len(), "/config permissions")?;
+    let current: Vec<RoleId> = now.iter().map(|r| RoleId::new(*r as u64)).collect();
+    let kind = CreateSelectMenuKind::Role { default_roles: Some(current).filter(|c| !c.is_empty()) };
+    let sel = CreateSelectMenu::new(PanelId::Config(ConfigId::PermRoles(cmd)).encode(), kind).placeholder("Mod roles that may run it").min_values(0).max_values(ROLES_MAX as u8);
+    let desc = format!("Mod roles: {}\n\nPick only moderator roles. Saved as soon as you choose.", role_mentions(&s.mod_roles));
+    let rows = vec![CreateActionRow::SelectMenu(sel), buttons(vec![(ConfigId::PermReset(cmd), "↺ All mod roles", ButtonStyle::Secondary)]), view::config_back_row()];
+    Ok((config_embed(&format!("🎚️ {}", cmd.label()), desc), rows))
 }
 
 /// Show the pop-up, or the refusal when the Manage Server check failed.

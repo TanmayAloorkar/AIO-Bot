@@ -140,6 +140,24 @@ pub fn parse_word_line(s: &str) -> Option<WordEntry> {
     Some(WordEntry { kind, pattern: s.to_string() })
 }
 
+impl crate::changes::Audited for RuleConfig {
+    const AREA: &'static str = "AutoMod";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        use crate::changes::{channels, roles};
+        vec![
+            ("enabled", self.enabled.to_string()),
+            ("action", self.action.as_str().to_string()),
+            ("timeout_secs", self.timeout_secs.to_string()),
+            ("threshold", self.threshold.to_string()),
+            ("window_secs", self.window_secs.to_string()),
+            ("percent", self.percent.to_string()),
+            ("extra", self.extra.to_string()),
+            ("ignored_roles", roles(&self.ignored_roles)),
+            ("ignored_channels", channels(&self.ignored_channels)),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

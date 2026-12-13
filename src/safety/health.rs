@@ -11,7 +11,7 @@ use poise::serenity_prelude::{ChannelId, CreateEmbed, MfaLevel, Permissions, Rol
 
 fn lines(v: &[HealthLine]) -> String {
     v.iter()
-        .map(|(h, label, text)| {
+        .map(|(h, label, text, _)| {
             let mark = match h {
                 Health::Bad => "✖",
                 Health::Warn => "⚠",
@@ -42,6 +42,12 @@ pub fn render(problems: Vec<HealthLine>, setup: Vec<HealthLine>) -> CreateEmbed 
 
 pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
+    let (problems, setup) = collect(inv).await?;
+    Ok(render(problems, setup))
+}
+
+/// The health check's problems and setup lines, with no permission check (callers check).
+pub async fn collect(inv: &Invoker<'_>) -> Result<(Vec<HealthLine>, Vec<HealthLine>), Error> {
     let gid = inv.guild_id.get() as i64;
     let top = bot_top(inv.ctx, inv.guild_id).await?;
     let mod_ids = settings::get_or_create(&inv.data.db, gid).await?.mod_roles;
@@ -110,7 +116,7 @@ pub async fn health_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     h.unset_logs = LogCategory::ALL.into_iter().filter(|c| !logs.iter().any(|(l, _)| l == c)).map(LogCategory::as_str).collect();
     let (mut problems, setup) = health_lines(&h);
     problems.extend(staff_health(&staff));
-    Ok(render(problems, setup))
+    Ok((problems, setup))
 }
 
 #[cfg(test)]
@@ -124,7 +130,7 @@ mod tests {
 
     #[test]
     fn render_all_good() {
-        let e = f(render(vec![], vec![(Ok, "Mod roles".into(), "Mod".into())]));
+        let e = f(render(vec![], vec![(Ok, "Mod roles".into(), "Mod".into(), None)]));
         assert_eq!(e["title"], "🩺 Server health · all good");
         assert_eq!(e["color"], 0xbaa3ff);
         assert_eq!(e["fields"][1]["name"], "Setup");
@@ -133,8 +139,8 @@ mod tests {
 
     #[test]
     fn render_problems() {
-        let p = vec![(Bad, "A".into(), "a".into()), (Warn, "B".into(), "b".into()), (Bad, "C".into(), "c".into())];
-        let e = f(render(p, vec![(Warn, "S".into(), "s".into())]));
+        let p = vec![(Bad, "A".into(), "a".into(), None), (Warn, "B".into(), "b".into(), None), (Bad, "C".into(), "c".into(), None)];
+        let e = f(render(p, vec![(Warn, "S".into(), "s".into(), None)]));
         assert_eq!(e["title"], "🩺 Server health · 3 problems");
         assert_eq!(e["fields"][0]["name"], "Problems");
         assert_eq!(e["fields"][0]["value"], "✖ **A** a\n⚠ **B** b\n✖ **C** c");
@@ -143,7 +149,7 @@ mod tests {
 
     #[test]
     fn render_one_problem_singular() {
-        let e = f(render(vec![(Bad, "A".into(), "a".into())], vec![]));
+        let e = f(render(vec![(Bad, "A".into(), "a".into(), None)], vec![]));
         assert_eq!(e["title"], "🩺 Server health · 1 problem");
     }
 }

@@ -152,13 +152,19 @@ pub async fn get_settings(db: &PgPool, gid: i64) -> sqlx::Result<StaffSettings> 
 }
 
 /// Saves the owner-set fields. `board_message` and `presence_ok` have their own setters, so a stale copy never overwrites them.
-pub async fn save_settings(db: &PgPool, s: &StaffSettings) -> sqlx::Result<()> {
+pub async fn save_settings(db: &PgPool, s: &StaffSettings, by: &crate::changes::ChangeBy) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    let old: StaffSettings = sqlx::query_as("SELECT * FROM staff_settings WHERE guild_id = $1 FOR UPDATE")
+        .bind(s.guild_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or_else(|| StaffSettings::defaults(s.guild_id));
     sqlx::query(
         "INSERT INTO staff_settings (guild_id, modmail_enabled, appeals_enabled, modmail_channel, ticket_category, staff_channel, modmail_roles, substaff_roles, \
          standby_role, standby_commands, standby_max_mins, appeal_cooldown_days) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) \
          ON CONFLICT (guild_id) DO UPDATE SET modmail_enabled=$2, appeals_enabled=$3, modmail_channel=$4, ticket_category=$5, staff_channel=$6, modmail_roles=$7, \
-         substaff_roles=$8, standby_role=$9, standby_commands=$10, standby_max_mins=$11, appeal_cooldown_days=$12",
+         substaff_roles=$8, standby_role=$9, standby_commands=$10, standby_max_mins=$11, appeal_cooldown_days=$12, updated_at=now()",
     )
     .bind(s.guild_id)
     .bind(s.modmail_enabled)
@@ -172,9 +178,10 @@ pub async fn save_settings(db: &PgPool, s: &StaffSettings) -> sqlx::Result<()> {
     .bind(&s.standby_commands)
     .bind(s.standby_max_mins)
     .bind(s.appeal_cooldown_days)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    crate::changes::record(&mut tx, s.guild_id, by, <StaffSettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, s)).await?;
+    tx.commit().await
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -769,4 +776,25 @@ pub async fn handoff_resolve(db: &PgPool, gid: i64, id: i32, by: i64, now: DateT
 /// Open notes, newest first.
 pub async fn handoff_open(db: &PgPool, gid: i64) -> sqlx::Result<Vec<HandoffNote>> {
     sqlx::query_as("SELECT id, text, author_id, created_at FROM handoff_notes WHERE guild_id=$1 AND resolved_at IS NULL ORDER BY id DESC").bind(gid).fetch_all(db).await
+}
+
+impl crate::changes::Audited for StaffSettings {
+    const AREA: &'static str = "Staff";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        use crate::changes::{opt, roles};
+        let ch = |c: Option<i64>| opt(c.map(|c| format!("<#{c}>")));
+        vec![
+            ("modmail_enabled", self.modmail_enabled.to_string()),
+            ("appeals_enabled", self.appeals_enabled.to_string()),
+            ("modmail_channel", ch(self.modmail_channel)),
+            ("ticket_category", ch(self.ticket_category)),
+            ("staff_channel", ch(self.staff_channel)),
+            ("modmail_roles", roles(&self.modmail_roles)),
+            ("substaff_roles", roles(&self.substaff_roles)),
+            ("standby_role", roles(&self.standby_role.into_iter().collect::<Vec<_>>())),
+            ("standby_commands", self.standby_commands.join(", ")),
+            ("standby_max_mins", self.standby_max_mins.to_string()),
+            ("appeal_cooldown_days", self.appeal_cooldown_days.to_string()),
+        ]
+    }
 }

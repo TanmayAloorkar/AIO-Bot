@@ -73,7 +73,7 @@ async fn load(inv: &Invoker<'_>) -> Result<ProtectionSettings, Error> {
 }
 
 async fn save(inv: &Invoker<'_>, s: &ProtectionSettings) -> Result<(), Error> {
-    Ok(store::save_settings(&inv.data.db, s).await?)
+    Ok(store::save_settings(&inv.data.db, s, &inv.by()).await?)
 }
 
 fn onoff(on: bool) -> String {
@@ -326,7 +326,7 @@ pub async fn nuke_enabled_core(inv: &Invoker<'_>, on: bool) -> Result<CreateEmbe
     } else {
         require_owner(inv).await?;
     }
-    store::set_nuke_enabled(&inv.data.db, gid(inv), on).await?;
+    store::set_nuke_enabled(&inv.data.db, gid(inv), on, &inv.by()).await?;
     let s = load(inv).await?;
     let n = trusted_count(inv).await?;
     Ok(reply::done(Tone::Safety, &format!("{EMOJI_NUKE} Anti-nuke turned {}", if on { "on" } else { "off" }), &nuke_lines(&s, n), None))
@@ -344,7 +344,7 @@ pub async fn nuke_limits_core(inv: &Invoker<'_>, l: NukeLimits) -> Result<Create
 pub async fn trust_core(inv: &Invoker<'_>, kind: TrustKind, id: i64, add: bool) -> Result<CreateEmbed, Error> {
     require_owner(inv).await?;
     let g = gid(inv);
-    let changed = if add { store::trust_add(&inv.data.db, g, kind, id).await? } else { store::trust_remove(&inv.data.db, g, kind, id).await? };
+    let changed = if add { store::trust_add(&inv.data.db, g, kind, id, &inv.by()).await? } else { store::trust_remove(&inv.data.db, g, kind, id, &inv.by()).await? };
     let shown = match kind {
         TrustKind::User => format!("<@{id}>"),
         TrustKind::Role => format!("<@&{id}>"),

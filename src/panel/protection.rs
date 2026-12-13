@@ -9,7 +9,8 @@ use super::view;
 use crate::invoker::Invoker;
 use crate::moderation::actions::{execute, ActionRequest};
 use crate::moderation::cases::{Actor, CaseKind};
-use crate::moderation::perms::{authorize, is_absent, require_manage_server};
+use crate::moderation::access::CommandKey;
+use crate::moderation::perms::{authorize, authorize_key, is_absent, require_manage_server};
 use crate::protection::commands::{self as core, NukeLimits, Points, ALT_RESPONSES, RAID_FILTERS, RAID_RESPONSES};
 use crate::protection::store::{self, ProtectionSettings, RaidRow, TrustKind};
 use crate::protection::{alts, antinuke, raid, EMOJI_ALTS, EMOJI_GATE, EMOJI_NUKE, EMOJI_PROTECTION, EMOJI_RAID};
@@ -512,6 +513,20 @@ async fn refresh(ctx: &serenity::Context, data: &Data, ci: &ComponentInteraction
     Ok(())
 }
 
+/// The command override that gates a card button; Approve changes nothing a command does.
+fn alt_key(act: AltAct) -> Option<CommandKey> {
+    match act {
+        AltAct::Kick => Some(CommandKey::Kick),
+        AltAct::Ban => Some(CommandKey::Ban),
+        AltAct::Quarantine => Some(CommandKey::Quarantine),
+        AltAct::Approve => None,
+    }
+}
+
+fn bulk_key(ban: bool) -> CommandKey {
+    if ban { CommandKey::Ban } else { CommandKey::Kick }
+}
+
 /// A button on an alt or new-account card. The card loses its buttons and gets a footer saying who did what.
 async fn alt_press(ctx: &serenity::Context, data: &Data, ci: &ComponentInteraction, inv: &Invoker<'_>, act: AltAct, user: UserId) -> Result<CreateEmbed, Error> {
     let guild = inv.guild_id;
@@ -520,7 +535,10 @@ async fn alt_press(ctx: &serenity::Context, data: &Data, ci: &ComponentInteracti
         AltAct::Ban => Permissions::BAN_MEMBERS,
         AltAct::Approve | AltAct::Quarantine => Permissions::MODERATE_MEMBERS,
     };
-    authorize(inv, perm, Some(user)).await?;
+    match alt_key(act) {
+        Some(k) => authorize_key(inv, perm, Some(user), k).await?,
+        None => authorize(inv, perm, Some(user)).await?,
+    };
     let by = Actor::Moderator(ci.user.id.get() as i64);
     let done = match act {
         AltAct::Approve => "✅ Approved",
@@ -563,7 +581,7 @@ pub async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIn
             // Drop the button first so a second press can't run it twice.
             ci.edit_response(&ctx.http, EditInteractionResponse::new().embed(reply::done(Tone::Safety, "Working…", &[], Some("One raider per second."))).components(vec![])).await?;
             let res = async {
-                authorize(&inv, perm(ban), None).await?;
+                authorize_key(&inv, perm(ban), None, bulk_key(ban)).await?;
                 raid::bulk(ctx, data, guild, raid_id, !ban, by).await
             }
             .await;
@@ -594,7 +612,7 @@ pub async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIn
                 raid::end(ctx, data, guild, by).await
             }
             ProtId::RaidBulk(raid_id, ban) => {
-                authorize(&inv, perm(ban), None).await?;
+                authorize_key(&inv, perm(ban), None, bulk_key(ban)).await?;
                 raid::still_active(data, guild, raid_id).await?;
                 let (title, body) = confirm_text(ban);
                 let label = if ban { "Ban all" } else { "Kick all" };
@@ -637,6 +655,17 @@ pub async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIn
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn card_buttons_use_command_keys() {
+        use crate::moderation::access::CommandKey;
+        assert_eq!(alt_key(AltAct::Kick), Some(CommandKey::Kick));
+        assert_eq!(alt_key(AltAct::Ban), Some(CommandKey::Ban));
+        assert_eq!(alt_key(AltAct::Quarantine), Some(CommandKey::Quarantine));
+        assert_eq!(alt_key(AltAct::Approve), None);
+        assert_eq!(bulk_key(true), CommandKey::Ban);
+        assert_eq!(bulk_key(false), CommandKey::Kick);
+    }
+
     use super::*;
 
     fn defaults() -> ProtectionSettings {

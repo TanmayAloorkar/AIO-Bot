@@ -23,7 +23,7 @@ async fn settings_defaults_and_save(pool: PgPool) {
     c.alt_response = "quarantine".into();
     c.gate_action = "kick".into();
     c.nuke_perms = 4;
-    save_settings(&pool, &c).await.unwrap();
+    save_settings(&pool, &c, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(get_settings(&pool, 1).await.unwrap(), c);
     let other = get_settings(&pool, 2).await.unwrap();
     assert_eq!(other.raid_joins, 10);
@@ -70,13 +70,13 @@ async fn raiders_idempotent(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn trust_crud(pool: PgPool) {
     assert!(trusted(&pool, 1).await.unwrap().is_empty());
-    assert!(trust_add(&pool, 1, TrustKind::User, 5).await.unwrap());
-    assert!(!trust_add(&pool, 1, TrustKind::User, 5).await.unwrap());
-    assert!(trust_add(&pool, 1, TrustKind::Role, 5).await.unwrap());
+    assert!(trust_add(&pool, 1, TrustKind::User, 5, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!trust_add(&pool, 1, TrustKind::User, 5, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(trust_add(&pool, 1, TrustKind::Role, 5, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     assert_eq!(trusted(&pool, 1).await.unwrap(), vec![(TrustKind::Role, 5), (TrustKind::User, 5)]);
     assert!(trusted(&pool, 2).await.unwrap().is_empty());
-    assert!(trust_remove(&pool, 1, TrustKind::User, 5).await.unwrap());
-    assert!(!trust_remove(&pool, 1, TrustKind::User, 5).await.unwrap());
+    assert!(trust_remove(&pool, 1, TrustKind::User, 5, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!trust_remove(&pool, 1, TrustKind::User, 5, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     assert_eq!(trusted(&pool, 1).await.unwrap(), vec![(TrustKind::Role, 5)]);
 }
 
@@ -128,13 +128,13 @@ async fn ban_record_carries_invite(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn stale_save_keeps_nuke_enabled(pool: PgPool) {
     let stale = get_settings(&pool, 1).await.unwrap();
-    set_nuke_enabled(&pool, 1, true).await.unwrap();
+    set_nuke_enabled(&pool, 1, true, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert!(get_settings(&pool, 1).await.unwrap().nuke_enabled);
     // A save loaded before the owner turned anti-nuke on must not turn it back off.
-    save_settings(&pool, &stale).await.unwrap();
+    save_settings(&pool, &stale, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert!(get_settings(&pool, 1).await.unwrap().nuke_enabled);
-    set_nuke_enabled(&pool, 1, false).await.unwrap();
+    set_nuke_enabled(&pool, 1, false, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert!(!get_settings(&pool, 1).await.unwrap().nuke_enabled);
-    set_nuke_enabled(&pool, 2, true).await.unwrap();
+    set_nuke_enabled(&pool, 2, true, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert!(get_settings(&pool, 2).await.unwrap().nuke_enabled);
 }

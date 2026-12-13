@@ -39,7 +39,9 @@ pub async fn get_settings(db: &PgPool, guild: i64) -> Result<ProtectionSettings,
 }
 
 /// Writes every setting except `nuke_enabled` on an existing row (only `set_nuke_enabled`, owner-gated, changes it).
-pub async fn save_settings(db: &PgPool, s: &ProtectionSettings) -> Result<(), sqlx::Error> {
+pub async fn save_settings(db: &PgPool, s: &ProtectionSettings, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let old: ProtectionSettings = sqlx::query_as("SELECT * FROM protection_settings WHERE guild_id = $1 FOR UPDATE").bind(s.guild_id).fetch_optional(&mut *tx).await?.unwrap_or_else(|| s.clone());
     sqlx::query(
         "INSERT INTO protection_settings (guild_id, raid_enabled, raid_joins, raid_secs, raid_responses, raid_filter, raid_filter_days, raid_end_mins, \
          alt_enabled, alt_days, alt_pts_age, alt_pts_avatar, alt_pts_name, alt_pts_invite, alt_threshold, alt_response, \
@@ -48,7 +50,7 @@ pub async fn save_settings(db: &PgPool, s: &ProtectionSettings) -> Result<(), sq
          ON CONFLICT (guild_id) DO UPDATE SET raid_enabled=$2, raid_joins=$3, raid_secs=$4, raid_responses=$5, raid_filter=$6, raid_filter_days=$7, raid_end_mins=$8, \
          alt_enabled=$9, alt_days=$10, alt_pts_age=$11, alt_pts_avatar=$12, alt_pts_name=$13, alt_pts_invite=$14, alt_threshold=$15, alt_response=$16, \
          gate_enabled=$17, gate_days=$18, gate_action=$19, nuke_window_secs=$21, nuke_bans=$22, nuke_kicks=$23, nuke_chan_del=$24, \
-         nuke_role_del=$25, nuke_webhooks=$26, nuke_perms=$27",
+         nuke_role_del=$25, nuke_webhooks=$26, nuke_perms=$27, updated_at=now()",
     )
     .bind(s.guild_id)
     .bind(s.raid_enabled)
@@ -77,18 +79,26 @@ pub async fn save_settings(db: &PgPool, s: &ProtectionSettings) -> Result<(), sq
     .bind(s.nuke_role_del)
     .bind(s.nuke_webhooks)
     .bind(s.nuke_perms)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    // save_settings never writes nuke_enabled (set_nuke_enabled does), so a stale copy must not log it.
+    let written = ProtectionSettings { nuke_enabled: old.nuke_enabled, ..s.clone() };
+    crate::changes::record(&mut tx, s.guild_id, by, <ProtectionSettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, &written)).await?;
+    tx.commit().await
 }
 
-pub async fn set_nuke_enabled(db: &PgPool, guild: i64, on: bool) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO protection_settings (guild_id, nuke_enabled) VALUES ($1, $2) ON CONFLICT (guild_id) DO UPDATE SET nuke_enabled = $2")
+pub async fn set_nuke_enabled(db: &PgPool, guild: i64, on: bool, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let old: bool = sqlx::query_scalar("SELECT nuke_enabled FROM protection_settings WHERE guild_id = $1 FOR UPDATE").bind(guild).fetch_optional(&mut *tx).await?.unwrap_or(false);
+    sqlx::query("INSERT INTO protection_settings (guild_id, nuke_enabled) VALUES ($1, $2) ON CONFLICT (guild_id) DO UPDATE SET nuke_enabled = $2, updated_at = now()")
         .bind(guild)
         .bind(on)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    if old != on {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[("nuke_enabled", old.to_string(), on.to_string())]).await?;
+    }
+    tx.commit().await
 }
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
@@ -241,12 +251,32 @@ pub async fn trusted(db: &PgPool, guild: i64) -> Result<Vec<(TrustKind, i64)>, s
     Ok(rows.into_iter().map(|(k, id)| (if k == "role" { TrustKind::Role } else { TrustKind::User }, id)).collect())
 }
 
-pub async fn trust_add(db: &PgPool, guild: i64, kind: TrustKind, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("INSERT INTO protection_trusted (guild_id, kind, target_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING").bind(guild).bind(kind.as_str()).bind(id).execute(db).await?.rows_affected() > 0)
+fn trust_line(kind: TrustKind, id: i64, added: bool) -> (&'static str, String, String) {
+    let (key, who) = match kind {
+        TrustKind::Role => ("trusted role", format!("<@&{id}>")),
+        TrustKind::User => ("trusted user", format!("<@{id}>")),
+    };
+    if added { (key, "—".into(), who) } else { (key, who, "—".into()) }
 }
 
-pub async fn trust_remove(db: &PgPool, guild: i64, kind: TrustKind, id: i64) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM protection_trusted WHERE guild_id=$1 AND kind=$2 AND target_id=$3").bind(guild).bind(kind.as_str()).bind(id).execute(db).await?.rows_affected() > 0)
+pub async fn trust_add(db: &PgPool, guild: i64, kind: TrustKind, id: i64, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let added = sqlx::query("INSERT INTO protection_trusted (guild_id, kind, target_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING").bind(guild).bind(kind.as_str()).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    if added {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[trust_line(kind, id, true)]).await?;
+    }
+    tx.commit().await?;
+    Ok(added)
+}
+
+pub async fn trust_remove(db: &PgPool, guild: i64, kind: TrustKind, id: i64, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let removed = sqlx::query("DELETE FROM protection_trusted WHERE guild_id=$1 AND kind=$2 AND target_id=$3").bind(guild).bind(kind.as_str()).bind(id).execute(&mut *tx).await?.rows_affected() > 0;
+    if removed {
+        crate::changes::record(&mut tx, guild, by, "Protection", &[trust_line(kind, id, false)]).await?;
+    }
+    tx.commit().await?;
+    Ok(removed)
 }
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
@@ -277,4 +307,38 @@ pub async fn mark_strip_restored(db: &PgPool, id: i64) -> Result<bool, sqlx::Err
 pub async fn unmark_strip_restored(db: &PgPool, id: i64) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE protection_strips SET restored=FALSE WHERE id=$1").bind(id).execute(db).await?;
     Ok(())
+}
+
+impl crate::changes::Audited for ProtectionSettings {
+    const AREA: &'static str = "Protection";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("raid_responses", self.raid_responses.join(", ")),
+            ("raid_filter", self.raid_filter.join(", ")),
+            ("raid_enabled", self.raid_enabled.to_string()),
+            ("raid_joins", self.raid_joins.to_string()),
+            ("raid_secs", self.raid_secs.to_string()),
+            ("raid_filter_days", self.raid_filter_days.to_string()),
+            ("raid_end_mins", self.raid_end_mins.to_string()),
+            ("alt_enabled", self.alt_enabled.to_string()),
+            ("alt_days", self.alt_days.to_string()),
+            ("alt_pts_age", self.alt_pts_age.to_string()),
+            ("alt_pts_avatar", self.alt_pts_avatar.to_string()),
+            ("alt_pts_name", self.alt_pts_name.to_string()),
+            ("alt_pts_invite", self.alt_pts_invite.to_string()),
+            ("alt_threshold", self.alt_threshold.to_string()),
+            ("alt_response", self.alt_response.to_string()),
+            ("gate_enabled", self.gate_enabled.to_string()),
+            ("gate_days", self.gate_days.to_string()),
+            ("gate_action", self.gate_action.to_string()),
+            ("nuke_enabled", self.nuke_enabled.to_string()),
+            ("nuke_window_secs", self.nuke_window_secs.to_string()),
+            ("nuke_bans", self.nuke_bans.to_string()),
+            ("nuke_kicks", self.nuke_kicks.to_string()),
+            ("nuke_chan_del", self.nuke_chan_del.to_string()),
+            ("nuke_role_del", self.nuke_role_del.to_string()),
+            ("nuke_webhooks", self.nuke_webhooks.to_string()),
+            ("nuke_perms", self.nuke_perms.to_string()),
+        ]
+    }
 }

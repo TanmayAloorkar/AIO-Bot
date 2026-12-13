@@ -82,7 +82,11 @@ pub async fn list_rules(db: &PgPool, guild_id: i64) -> Result<Vec<LadderRule>, s
         .collect()
 }
 
-pub async fn set_rule(db: &PgPool, guild_id: i64, r: &LadderRule) -> Result<(), sqlx::Error> {
+pub async fn set_rule(db: &PgPool, guild_id: i64, r: &LadderRule, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let old = list_rules(db, guild_id).await?.into_iter().find(|x| x.warn_count == r.warn_count);
+    let show = |x: &LadderRule| format!("{} {}", x.action.as_str(), crate::changes::opt(x.duration_secs.map(|s| format!("{s}s"))));
+    let mut c = db.acquire().await?;
+    crate::changes::record(&mut c, guild_id, by, "Ladder", &[(&format!("{} warns", r.warn_count), old.as_ref().map_or("—".into(), show), show(r))]).await?;
     sqlx::query(
         "INSERT INTO ladder_rules (guild_id, warn_count, action, duration_secs) VALUES ($1, $2, $3, $4) \
          ON CONFLICT (guild_id, warn_count) DO UPDATE SET action = EXCLUDED.action, duration_secs = EXCLUDED.duration_secs",
@@ -96,7 +100,11 @@ pub async fn set_rule(db: &PgPool, guild_id: i64, r: &LadderRule) -> Result<(), 
     Ok(())
 }
 
-pub async fn remove_rule(db: &PgPool, guild_id: i64, warn_count: i32) -> Result<bool, sqlx::Error> {
+pub async fn remove_rule(db: &PgPool, guild_id: i64, warn_count: i32, by: &crate::changes::ChangeBy) -> Result<bool, sqlx::Error> {
+    if list_rules(db, guild_id).await?.iter().any(|x| x.warn_count == warn_count) {
+        let mut c = db.acquire().await?;
+        crate::changes::record(&mut c, guild_id, by, "Ladder", &[(&format!("{warn_count} warns"), "set".into(), "removed".into())]).await?;
+    }
     let n = sqlx::query("DELETE FROM ladder_rules WHERE guild_id = $1 AND warn_count = $2")
         .bind(guild_id)
         .bind(warn_count)

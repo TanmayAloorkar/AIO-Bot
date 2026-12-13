@@ -52,7 +52,12 @@ pub async fn get(db: &PgPool, guild_id: i64, kind: CaseKind) -> Result<Option<St
         .await
 }
 
-pub async fn set(db: &PgPool, guild_id: i64, kind: CaseKind, text: &str) -> Result<(), sqlx::Error> {
+pub async fn set(db: &PgPool, guild_id: i64, kind: CaseKind, text: &str, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let old = get(db, guild_id, kind).await?;
+    if old.as_deref() != Some(text) {
+        let mut c = db.acquire().await?;
+        crate::changes::record(&mut c, guild_id, by, "DM messages", &[(kind.as_str(), crate::changes::opt(old), text.to_string())]).await?;
+    }
     sqlx::query(
         "INSERT INTO dm_templates (guild_id, kind, template) VALUES ($1, $2, $3) \
          ON CONFLICT (guild_id, kind) DO UPDATE SET template = EXCLUDED.template",
@@ -65,7 +70,11 @@ pub async fn set(db: &PgPool, guild_id: i64, kind: CaseKind, text: &str) -> Resu
     Ok(())
 }
 
-pub async fn reset(db: &PgPool, guild_id: i64, kind: CaseKind) -> Result<(), sqlx::Error> {
+pub async fn reset(db: &PgPool, guild_id: i64, kind: CaseKind, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    if let Some(old) = get(db, guild_id, kind).await? {
+        let mut c = db.acquire().await?;
+        crate::changes::record(&mut c, guild_id, by, "DM messages", &[(kind.as_str(), old, "default".into())]).await?;
+    }
     sqlx::query("DELETE FROM dm_templates WHERE guild_id = $1 AND kind = $2")
         .bind(guild_id)
         .bind(kind.as_str())

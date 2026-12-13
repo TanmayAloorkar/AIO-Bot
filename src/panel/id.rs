@@ -1,3 +1,4 @@
+use crate::moderation::access::CommandKey;
 use crate::automod::rules::RuleKind;
 use crate::logging::LogCategory;
 use crate::moderation::cases::CaseKind;
@@ -63,6 +64,7 @@ pub enum Page {
     Verification,
     Quarantine,
     Lockdown,
+    Permissions,
 }
 
 /// Config pop-ups: the button opens it, the submit carries the same token.
@@ -118,6 +120,11 @@ pub enum ConfigId {
     QuarDeny(bool),
     QuarSync,
     LockChannels,
+    /// Command string select on the Command access page.
+    PermCmd,
+    /// Role select for one command, saved on select.
+    PermRoles(CommandKey),
+    PermReset(CommandKey),
 }
 
 /// Banned-words and allowed-sites pop-ups.
@@ -258,7 +265,7 @@ pub enum PanelId {
     ReviewPick,
 }
 
-const PAGES: [(Page, &str); 10] = [
+const PAGES: [(Page, &str); 11] = [
     (Page::ModRoles, "modroles"),
     (Page::Protected, "protected"),
     (Page::Logs, "logs"),
@@ -269,6 +276,7 @@ const PAGES: [(Page, &str); 10] = [
     (Page::Verification, "verify"),
     (Page::Quarantine, "quar"),
     (Page::Lockdown, "lock"),
+    (Page::Permissions, "perms"),
 ];
 
 const FORMS: [(Form, &str); 9] = [
@@ -342,6 +350,9 @@ impl ConfigId {
             ConfigId::QuarDeny(v) => format!("mp:g:qd:{}", *v as u8),
             ConfigId::QuarSync => "mp:g:qs".into(),
             ConfigId::LockChannels => "mp:g:lk".into(),
+            ConfigId::PermCmd => "mp:g:pc".into(),
+            ConfigId::PermRoles(k) => format!("mp:g:pr:{}", k.token()),
+            ConfigId::PermReset(k) => format!("mp:g:px:{}", k.token()),
         }
     }
 
@@ -370,6 +381,9 @@ impl ConfigId {
             ["qd", v] => flag(v).map(ConfigId::QuarDeny),
             ["qs"] => Some(ConfigId::QuarSync),
             ["lk"] => Some(ConfigId::LockChannels),
+            ["pc"] => Some(ConfigId::PermCmd),
+            ["pr", k] => CommandKey::parse(k).map(ConfigId::PermRoles),
+            ["px", k] => CommandKey::parse(k).map(ConfigId::PermReset),
             _ => None,
         }
     }
@@ -600,7 +614,8 @@ mod tests {
         v.extend(FORMS.iter().flat_map(|(f, _)| [ConfigId::Form(*f), ConfigId::Submit(*f)]));
         v.extend([ConfigId::VerifyMode(0), ConfigId::VerifyMode(1), ConfigId::VerifyMode(2), ConfigId::VerifyReview(true), ConfigId::VerifyReview(false)]);
         v.extend([ConfigId::VerifyChannel, ConfigId::VerifyRoles, ConfigId::VerifyPost, ConfigId::QuarRole, ConfigId::QuarCreate, ConfigId::QuarChannel]);
-        v.extend([ConfigId::QuarDeny(true), ConfigId::QuarDeny(false), ConfigId::QuarSync, ConfigId::LockChannels]);
+        v.extend([ConfigId::QuarDeny(true), ConfigId::QuarDeny(false), ConfigId::QuarSync, ConfigId::LockChannels, ConfigId::PermCmd]);
+        v.extend(CommandKey::ALL.iter().flat_map(|k| [ConfigId::PermRoles(*k), ConfigId::PermReset(*k)]));
         for c in LogCategory::ALL.into_iter().map(Some).chain([None]) {
             v.extend([ConfigId::LogChan(c), ConfigId::LogOff(c)]);
         }

@@ -5,7 +5,7 @@ use crate::moderation::actions::{discord_error, record_or_log};
 use crate::moderation::cases::{Actor, CaseKind, NewCase};
 use crate::moderation::commands::punish::punish;
 use crate::moderation::commands::{log_footer, username};
-use crate::moderation::perms::{authorize, authorize_view, is_absent, member_facts, require_manage_server, require_member};
+use crate::moderation::perms::{authorize_view, is_absent, member_facts, require_manage_server, require_member};
 use crate::panel::id::PanelId;
 use crate::protection::logic::PunishSource;
 use crate::reply::{self, Tone};
@@ -269,9 +269,16 @@ pub async fn release(ctx: &serenity::Context, data: &Data, guild_id: GuildId, us
     Ok(true)
 }
 
+/// Deny kicks or bans, so it is gated like /kick or /ban.
+fn deny_key(deny_action: &str) -> crate::moderation::access::CommandKey {
+    use crate::moderation::access::CommandKey;
+    if deny_action == "ban" { CommandKey::Ban } else { CommandKey::Kick }
+}
+
 pub async fn deny(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
     let (gid, uid) = (inv.guild_id.get() as i64, user.get() as i64);
+    let action = store::get_settings(&inv.data.db, gid).await?.deny_action;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), deny_key(&action)).await?;
     let row = store::quarantine_get(&inv.data.db, gid, uid).await?.ok_or_else(|| UserError(NOT_QUARANTINED.into()))?;
     let s = store::get_settings(&inv.data.db, gid).await?;
     let kind = if s.deny_action == "ban" { CaseKind::Ban } else { CaseKind::Kick };
@@ -365,7 +372,7 @@ pub async fn mark_card(ctx: &serenity::Context, _data: &Data, row: &QuarantineRo
 }
 
 pub async fn quarantine_core(inv: &Invoker<'_>, user: UserId, reason: String) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), crate::moderation::access::CommandKey::Quarantine).await?;
     let member = require_member(inv, user).await?;
     let actor = Actor::Moderator(inv.user.id.get() as i64);
     enter(inv.ctx, inv.data, inv.guild_id, &member, QuarantineReason::Manual, actor, Some(reason.clone()), None).await?;
@@ -374,7 +381,7 @@ pub async fn quarantine_core(inv: &Invoker<'_>, user: UserId, reason: String) ->
 }
 
 pub async fn release_core(inv: &Invoker<'_>, user: UserId) -> Result<CreateEmbed, Error> {
-    authorize(inv, Permissions::MODERATE_MEMBERS, Some(user)).await?;
+    crate::moderation::perms::authorize_key(inv, Permissions::MODERATE_MEMBERS, Some(user), crate::moderation::access::CommandKey::Quarantine).await?;
     if !release(inv.ctx, inv.data, inv.guild_id, user, Actor::Moderator(inv.user.id.get() as i64)).await? {
         return Err(UserError(NOT_QUARANTINED.into()).into());
     }
@@ -480,7 +487,7 @@ pub async fn create_role(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     inv.guild_id.edit_role_position(&inv.ctx.http, role.id, top.saturating_sub(1).max(1)).await.map_err(discord_error)?;
     let mut s = store::get_settings(&inv.data.db, inv.guild_id.get() as i64).await?;
     s.quarantine_role_id = Some(role.id.get() as i64);
-    store::save_settings(&inv.data.db, &s).await?;
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
     let (updated, failed) = sync(inv.ctx, inv.guild_id, role.id, &s).await?;
     Ok(sync_reply("🚧 Created role Quarantined", updated, failed))
 }
@@ -531,6 +538,13 @@ async fn join(ctx: &serenity::Context, data: &Data, member: &Member) -> Result<b
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deny_uses_kick_or_ban_key() {
+        use crate::moderation::access::CommandKey;
+        assert_eq!(deny_key("ban"), CommandKey::Ban);
+        assert_eq!(deny_key("kick"), CommandKey::Kick);
+    }
+
     #[test]
     fn sync_lines_lists_failures_only_when_present() {
         let l = super::sync_lines(5, vec![]);

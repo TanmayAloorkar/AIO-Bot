@@ -65,11 +65,13 @@ pub async fn get_or_create(db: &PgPool, guild_id: i64) -> Result<GuildSettings, 
     Ok(s)
 }
 
-pub async fn save(db: &PgPool, s: &GuildSettings) -> Result<(), sqlx::Error> {
+pub async fn save(db: &PgPool, s: &GuildSettings, by: &crate::changes::ChangeBy) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let old: GuildSettings = sqlx::query_as("SELECT * FROM guild_settings WHERE guild_id = $1 FOR UPDATE").bind(s.guild_id).fetch_one(&mut *tx).await?;
     sqlx::query(
         "UPDATE guild_settings SET mod_roles=$2, protected_roles=$3, dm_show_moderator=$4, \
          warn_decay_enabled=$5, warn_decay_days=$6, filtered_words=$7, hoist_chars=$8, \
-         nick_fallback=$9, nick_filter_enabled=$10, panel_channel_id=$11, panel_message_id=$12 WHERE guild_id=$1",
+         nick_fallback=$9, nick_filter_enabled=$10, panel_channel_id=$11, panel_message_id=$12, updated_at=now() WHERE guild_id=$1",
     )
     .bind(s.guild_id)
     .bind(&s.mod_roles)
@@ -83,7 +85,27 @@ pub async fn save(db: &PgPool, s: &GuildSettings) -> Result<(), sqlx::Error> {
     .bind(s.nick_filter_enabled)
     .bind(s.panel_channel_id)
     .bind(s.panel_message_id)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    crate::changes::record(&mut tx, s.guild_id, by, <GuildSettings as crate::changes::Audited>::AREA, &crate::changes::diff(&old, s)).await?;
+    tx.commit().await
+}
+
+impl crate::changes::Audited for GuildSettings {
+    const AREA: &'static str = "Moderation";
+    fn fields(&self) -> Vec<(&'static str, String)> {
+        use crate::changes::{channels, roles};
+        vec![
+            ("mod_roles", roles(&self.mod_roles)),
+            ("protected_roles", roles(&self.protected_roles)),
+            ("dm_show_moderator", self.dm_show_moderator.to_string()),
+            ("warn_decay_enabled", self.warn_decay_enabled.to_string()),
+            ("warn_decay_days", self.warn_decay_days.to_string()),
+            ("filtered_words", self.filtered_words.join(", ")),
+            ("hoist_chars", self.hoist_chars.clone()),
+            ("nick_fallback", self.nick_fallback.clone()),
+            ("nick_filter_enabled", self.nick_filter_enabled.to_string()),
+            ("panel_channel", channels(&self.panel_channel_id.into_iter().collect::<Vec<_>>())),
+        ]
+    }
 }

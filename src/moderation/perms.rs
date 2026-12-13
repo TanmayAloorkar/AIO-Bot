@@ -1,3 +1,4 @@
+use crate::moderation::access::{self, roles_for, CommandKey};
 use crate::settings::{self, GuildSettings};
 use crate::invoker::Invoker;
 use crate::staff::logic::{is_staff, is_substaff_only, standby_allows, StandbyCmd};
@@ -46,7 +47,12 @@ fn is_admin(m: &MemberFacts) -> bool {
 }
 
 pub fn can_moderate(invoker: &MemberFacts, s: &GuildSettings, required: Permissions) -> bool {
-    is_admin(invoker) || invoker.permissions.contains(required) || has_role(invoker, &s.mod_roles)
+    can_moderate_with(invoker, required, &s.mod_roles)
+}
+
+/// Admin, the Discord permission, or one of `allowed` (the mod roles a command override leaves).
+pub fn can_moderate_with(invoker: &MemberFacts, required: Permissions, allowed: &[i64]) -> bool {
+    is_admin(invoker) || invoker.permissions.contains(required) || has_role(invoker, allowed)
 }
 
 pub fn can_target(
@@ -134,11 +140,12 @@ pub fn gate(
     gs: &GuildSettings,
     ss: &StaffSettings,
     required: Permissions,
+    allowed: &[i64],
     standby: Option<(StandbyCmd, Option<i64>)>,
     session_active: bool,
 ) -> Result<(), String> {
     if !is_substaff_only(invoker, gs, ss) {
-        return if can_moderate(invoker, gs, required) { Ok(()) } else { Err(Denied::NotModerator.message().into()) };
+        return if can_moderate_with(invoker, required, allowed) { Ok(()) } else { Err(Denied::NotModerator.message().into()) };
     }
     let Some((cmd, secs)) = standby else { return Err(Denied::NotModerator.message().into()) };
     if !session_active {
@@ -159,7 +166,7 @@ pub fn gate_view(invoker: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, 
     if is_staff(invoker, gs, ss) {
         return Ok(());
     }
-    gate(invoker, gs, ss, required, None, false)
+    gate(invoker, gs, ss, required, &gs.mod_roles, None, false)
 }
 
 pub async fn authorize(
@@ -167,12 +174,17 @@ pub async fn authorize(
     required: Permissions,
     target: Option<UserId>,
 ) -> Result<GuildSettings, Error> {
-    authorize_inner(inv, required, target, None, false).await
+    authorize_inner(inv, required, target, None, None, false).await
+}
+
+/// Like `authorize`, for a command whose mod-role access an override can narrow.
+pub async fn authorize_key(inv: &Invoker<'_>, required: Permissions, target: Option<UserId>, key: CommandKey) -> Result<GuildSettings, Error> {
+    authorize_inner(inv, required, target, Some(key), None, false).await
 }
 
 /// For view-only commands: also lets sub-staff through. Never use for anything that changes state.
 pub async fn authorize_view(inv: &Invoker<'_>, required: Permissions, target: Option<UserId>) -> Result<GuildSettings, Error> {
-    authorize_inner(inv, required, target, None, true).await
+    authorize_inner(inv, required, target, None, None, true).await
 }
 
 /// Like `authorize`, but a sub-staff-only invoker passes when Standby allows `cmd`.
@@ -184,13 +196,14 @@ pub async fn authorize_cmd(
     cmd: StandbyCmd,
     timeout_secs: Option<i64>,
 ) -> Result<GuildSettings, Error> {
-    authorize_inner(inv, required, target, Some((cmd, timeout_secs)), false).await
+    authorize_inner(inv, required, target, Some(cmd.into()), Some((cmd, timeout_secs)), false).await
 }
 
 async fn authorize_inner(
     inv: &Invoker<'_>,
     required: Permissions,
     target: Option<UserId>,
+    key: Option<CommandKey>,
     standby: Option<(StandbyCmd, Option<i64>)>,
     view: bool,
 ) -> Result<GuildSettings, Error> {
@@ -203,7 +216,11 @@ async fn authorize_inner(
     let active = standby.is_some()
         && is_substaff_only(&invoker, &s, &ss)
         && active_standby(&inv.data.db, guild_id.get() as i64, inv.user.id.get() as i64).await?.is_some();
-    let gated = if view { gate_view(&invoker, &s, &ss, required) } else { gate(&invoker, &s, &ss, required, standby, active) };
+    let allowed = match key {
+        Some(k) => roles_for(&access::load(&inv.data.db, guild_id.get() as i64).await?, k, &s.mod_roles),
+        None => s.mod_roles.clone(),
+    };
+    let gated = if view { gate_view(&invoker, &s, &ss, required) } else { gate(&invoker, &s, &ss, required, &allowed, standby, active) };
     gated.map_err(UserError)?;
     let bot_id = sctx.cache.current_user().id;
     let bot_m = require_member(inv, bot_id).await?;
@@ -292,17 +309,17 @@ mod tests {
     #[test]
     fn substaff_raw_perm_refused() {
         let gs = GuildSettings::defaults(1);
-        let r = gate(&helper(PERM), &gs, &ss(50), PERM, None, false);
+        let r = gate(&helper(PERM), &gs, &ss(50), PERM, &gs.mod_roles, None, false);
         assert_eq!(r, Err(Denied::NotModerator.message().to_string()));
         // Even a session does not help a command that has no Standby mapping.
-        assert!(gate(&helper(PERM), &gs, &ss(50), PERM, None, true).is_err());
+        assert!(gate(&helper(PERM), &gs, &ss(50), PERM, &gs.mod_roles, None, true).is_err());
     }
 
     #[test]
     fn non_staff_with_raw_perm_still_passes() {
         let gs = GuildSettings::defaults(1);
         let m = MemberFacts { permissions: PERM, ..facts(1, 5) };
-        assert_eq!(gate(&m, &gs, &ss(50), PERM, None, false), Ok(()));
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, &gs.mod_roles, None, false), Ok(()));
         assert_eq!(gate_view(&m, &gs, &ss(50), PERM), Ok(()));
     }
 
@@ -312,7 +329,7 @@ mod tests {
         let s = ss(50);
         let h = helper(Permissions::empty());
         assert_eq!(gate_view(&h, &gs, &s, PERM), Ok(()));
-        assert!(gate(&h, &gs, &s, PERM, None, true).is_err());
+        assert!(gate(&h, &gs, &s, PERM, &gs.mod_roles, None, true).is_err());
         assert!(gate_view(&facts(2, 5), &gs, &s, PERM).is_err());
     }
 
@@ -320,13 +337,13 @@ mod tests {
     fn substaff_standby_allows_listed() {
         let gs = GuildSettings::defaults(1);
         let s = ss(50);
-        assert_eq!(gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Warn, None)), true), Ok(()));
+        assert_eq!(gate(&helper(Permissions::empty()), &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Warn, None)), true), Ok(()));
         assert_eq!(
-            gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Kick, None)), true),
+            gate(&helper(Permissions::empty()), &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Kick, None)), true),
             Err("That command isn't allowed on Standby.".into())
         );
         assert_eq!(
-            gate(&helper(Permissions::empty()), &gs, &s, PERM, Some((StandbyCmd::Warn, None)), false),
+            gate(&helper(Permissions::empty()), &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Warn, None)), false),
             Err("Standby isn't active. Start it with /standby on.".into())
         );
     }
@@ -336,22 +353,22 @@ mod tests {
         let gs = GuildSettings::defaults(1);
         let s = ss(50);
         let h = helper(Permissions::empty());
-        assert_eq!(gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, Some(3600))), true), Ok(()));
+        assert_eq!(gate(&h, &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Timeout, Some(3600))), true), Ok(()));
         assert_eq!(
-            gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, Some(3601))), true),
+            gate(&h, &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Timeout, Some(3601))), true),
             Err("On Standby, timeouts can be at most 1 hour.".into())
         );
         // Defensive: a timeout call site that forgot the duration is refused.
-        assert!(gate(&h, &gs, &s, PERM, Some((StandbyCmd::Timeout, None)), true).is_err());
+        assert!(gate(&h, &gs, &s, PERM, &gs.mod_roles, Some((StandbyCmd::Timeout, None)), true).is_err());
     }
 
     #[test]
     fn mod_unaffected() {
         let gs = GuildSettings { mod_roles: vec![42], ..GuildSettings::defaults(1) };
         let m = MemberFacts { role_ids: vec![42, 50], ..facts(1, 5) };
-        assert_eq!(gate(&m, &gs, &ss(50), PERM, None, false), Ok(()));
-        assert_eq!(gate(&m, &gs, &ss(50), PERM, Some((StandbyCmd::Kick, None)), false), Ok(()));
-        assert!(gate(&facts(1, 5), &gs, &ss(50), PERM, None, false).is_err());
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, &gs.mod_roles, None, false), Ok(()));
+        assert_eq!(gate(&m, &gs, &ss(50), PERM, &gs.mod_roles, Some((StandbyCmd::Kick, None)), false), Ok(()));
+        assert!(gate(&facts(1, 5), &gs, &ss(50), PERM, &gs.mod_roles, None, false).is_err());
     }
 
     #[test]

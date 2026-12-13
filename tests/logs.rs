@@ -5,15 +5,15 @@ use sqlx::PgPool;
 async fn set_replace_clear_and_independent(pool: PgPool) {
     use LogCategory::*;
     assert_eq!(channel_for(&pool, 1, ModActions).await.unwrap(), None);
-    set_channel(&pool, 1, ModActions, 10).await.unwrap();
-    set_channel(&pool, 1, Messages, 20).await.unwrap();
+    set_channel(&pool, 1, ModActions, 10, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
+    set_channel(&pool, 1, Messages, 20, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(channel_for(&pool, 1, ModActions).await.unwrap(), Some(10));
-    set_channel(&pool, 1, ModActions, 11).await.unwrap();
+    set_channel(&pool, 1, ModActions, 11, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap();
     assert_eq!(channel_for(&pool, 1, ModActions).await.unwrap(), Some(11));
     assert_eq!(channel_for(&pool, 2, ModActions).await.unwrap(), None);
     assert_eq!(list(&pool, 1).await.unwrap().len(), 2);
-    assert!(clear(&pool, 1, ModActions).await.unwrap());
-    assert!(!clear(&pool, 1, ModActions).await.unwrap());
+    assert!(clear(&pool, 1, ModActions, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
+    assert!(!clear(&pool, 1, ModActions, &aio_bot::changes::ChangeBy { user: 1, source: aio_bot::changes::Source::Slash }).await.unwrap());
     assert_eq!(channel_for(&pool, 1, ModActions).await.unwrap(), None);
     assert_eq!(channel_for(&pool, 1, Messages).await.unwrap(), Some(20));
 }
