@@ -30,7 +30,8 @@ pub async fn facts(ctx: &serenity::Context, data: &Data, guild: GuildId, user: U
 }
 
 fn role_exists(ctx: &serenity::Context, guild: GuildId, role: i64) -> bool {
-    ctx.cache.guild(guild).is_some_and(|g| g.roles.contains_key(&RoleId::new(role as u64)))
+    // An empty cache (just after a restart) counts as "exists"; the member's own roles still decide.
+    ctx.cache.guild(guild).is_none_or(|g| g.roles.contains_key(&RoleId::new(role as u64)))
 }
 
 async fn qualifies(ctx: &serenity::Context, data: &Data, g: &Giveaway, user: i64) -> bool {
@@ -99,6 +100,10 @@ pub async fn start(ctx: &serenity::Context, data: &Data, id: i64) -> Result<bool
 
 /// Picks up to `need` winners from the entrants who still qualify, never from `exclude`.
 async fn draw(ctx: &serenity::Context, data: &Data, g: &Giveaway, need: usize, exclude: &[i64]) -> Result<Vec<i64>, Error> {
+    // A deleted required role can't be met by anyone; don't spend checks on it.
+    if g.req_role.is_some_and(|r| !role_exists(ctx, GuildId::new(g.guild_id as u64), r)) {
+        return Ok(vec![]);
+    }
     let mut pool = store::entrants(&data.db, g.id).await?;
     let (mut won, mut checked, mut skip): (Vec<i64>, usize, Vec<i64>) = (vec![], 0, exclude.to_vec());
     while won.len() < need && checked < MAX_CHECKS && !pool.is_empty() {
@@ -140,8 +145,20 @@ pub async fn end(ctx: &serenity::Context, data: &Data, id: i64) -> Result<bool, 
         return Ok(false);
     }
     let Some(g) = store::get(&data.db, id).await? else { return Ok(false) };
-    let winners = draw(ctx, data, &g, g.winners_count as usize, &[]).await?;
-    store::save_winners(&data.db, id, &winners).await?;
+    let drawn = async {
+        let winners = draw(ctx, data, &g, g.winners_count as usize, &[]).await?;
+        store::save_winners(&data.db, id, &winners).await?;
+        Ok::<_, Error>(winners)
+    }
+    .await;
+    let winners = match drawn {
+        Ok(w) => w,
+        Err(e) => {
+            // The draw failed after the claim: put it back so the next tick tries again.
+            let _ = store::reopen(&data.db, id).await;
+            return Err(e);
+        }
+    };
     update_message(ctx, data, &g).await;
     announce(ctx, data, &g, &winners, false).await;
     Ok(true)
@@ -205,17 +222,16 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &serenity::Compo
     let Some(action) = logic::parse_gw(&ci.data.custom_id) else { return Ok(()) };
     let guild = ci.guild_id.expect("checked in handle");
     let user = ci.user.id.get() as i64;
+    // The reply goes out first (Discord wants it within 3 seconds); the message's entry count is updated afterwards.
+    let mut refresh: Option<Giveaway> = None;
     let resp = match action {
-        Gw::Leave(id) => say(async {
-            if !store::leave(&data.db, id, user).await? {
-                return Err(UserError("You weren't entered, or the giveaway has ended.".into()).into());
+        Gw::Leave(id) => match store::leave(&data.db, id, user).await? {
+            false => say(Err(UserError("You weren't entered, or the giveaway has ended.".into()).into())),
+            true => {
+                refresh = store::get(&data.db, id).await?;
+                say(Ok(reply::done(Tone::Members, "You left the giveaway", &[], None)))
             }
-            if let Some(g) = store::get(&data.db, id).await? {
-                refresh_count(ctx, data, &g).await;
-            }
-            Ok(reply::done(Tone::Members, "You left the giveaway", &[], None))
-        }
-        .await),
+        },
         Gw::Enter(id) => {
             let g = store::get(&data.db, id).await?.filter(|g| g.guild_id == guild.get() as i64);
             let Some(g) = g.filter(|g| g.status == "running" && g.ends_at > Utc::now()) else { return answer(ctx, ci, say(Err(UserError("This giveaway has ended.".into()).into()))).await };
@@ -232,8 +248,9 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &serenity::Compo
             }
             match store::enter(&data.db, id, user).await? {
                 store::Entered::Added => {
-                    refresh_count(ctx, data, &g).await;
-                    say(Ok(reply::done(Tone::Members, "You're in", &[("Giveaway", g.prize.clone()), ("Ends", format!("<t:{}:R>", g.ends_at.timestamp()))], Some("Good luck!"))))
+                    let r = say(Ok(reply::done(Tone::Members, "You're in", &[("Giveaway", g.prize.clone()), ("Ends", format!("<t:{}:R>", g.ends_at.timestamp()))], Some("Good luck!"))));
+                    refresh = Some(g);
+                    r
                 }
                 store::Entered::Already => say(Ok(reply::done(Tone::Members, "You're already entered", &[], None))),
                 store::Entered::Full => say(Err(UserError("This giveaway has reached its entry limit.".into()).into())),
@@ -241,7 +258,11 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &serenity::Compo
             }
         }
     };
-    answer(ctx, ci, resp).await
+    answer(ctx, ci, resp).await?;
+    if let Some(g) = refresh {
+        refresh_count(ctx, data, &g).await;
+    }
+    Ok(())
 }
 
 async fn answer(ctx: &serenity::Context, ci: &serenity::ComponentInteraction, r: CreateInteractionResponse) -> Result<(), Error> {

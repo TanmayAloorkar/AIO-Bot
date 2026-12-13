@@ -87,14 +87,19 @@ impl TabbedPage for GiveawaysPage {
         let get = |k: &str| form.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
         match tab {
             "running" => {
+                // One action failing (say, it ended a moment ago) is reported and doesn't stop the rest.
                 for g in store::active(&state.db, gid).await? {
-                    if on(form, &format!("cx:{}", g.id)) {
-                        let _ = gc::cancel_core(inv, g.id).await?;
-                        done.push(format!("Giveaway {} cancelled", g.id));
+                    let (res, ok) = if on(form, &format!("cx:{}", g.id)) {
+                        (gc::cancel_core(inv, g.id).await, "cancelled")
                     } else if on(form, &format!("end:{}", g.id)) {
-                        let _ = gc::end_core(inv, g.id).await?;
-                        done.push(format!("Giveaway {} ended", g.id));
-                    }
+                        (gc::end_core(inv, g.id).await, "ended")
+                    } else {
+                        continue;
+                    };
+                    done.push(match res {
+                        Ok(_) => format!("Giveaway {} {ok}", g.id),
+                        Err(e) => format!("Giveaway {}: {}", g.id, e.downcast_ref::<crate::UserError>().map_or("something went wrong".to_string(), |u| u.0.clone())),
+                    });
                 }
                 let prize = get("gp");
                 if !prize.is_empty() {
@@ -107,8 +112,10 @@ impl TabbedPage for GiveawaysPage {
             "history" => {
                 for g in store::recent(&state.db, gid, 10).await? {
                     if on(form, &format!("rr:{}", g.id)) {
-                        let _ = gc::reroll_core(inv, g.id, Some(1)).await?;
-                        done.push(format!("Giveaway {} rerolled", g.id));
+                        done.push(match gc::reroll_core(inv, g.id, Some(1)).await {
+                            Ok(_) => format!("Giveaway {} rerolled", g.id),
+                            Err(e) => format!("Giveaway {}: {}", g.id, e.downcast_ref::<crate::UserError>().map_or("something went wrong".to_string(), |u| u.0.clone())),
+                        });
                     }
                 }
             }

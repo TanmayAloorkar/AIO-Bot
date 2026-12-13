@@ -715,7 +715,7 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
             Err(e) => Err(e),
         },
         M::Giveaway => match num_of(&get(2)) {
-            Ok(w) => gc::start_core(&inv, Some(mi.channel_id.get() as i64), &get(0), &get(1), w, (None, 0, 0, 0), Some(&get(3))).await,
+            Ok(w) => gc::start_core(&inv, gs::settings(&inv.data.db, inv.guild_id.get() as i64).await?.default_channel.or(Some(mi.channel_id.get() as i64)), &get(0), &get(1), w, (None, 0, 0, 0), Some(&get(3))).await,
             Err(e) => Err(e),
         },
         M::Event => match async { Ok::<_, Error>((num_of(&get(1))?, num_of(&get(2))?, num_of(&get(3))?)) }.await {

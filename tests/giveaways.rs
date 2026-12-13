@@ -75,7 +75,16 @@ async fn entries_and_winners(pool: PgPool) {
     assert!(pick_random(&pool, &[], &[], 3).await.unwrap().is_empty());
     assert_eq!(pick_random(&pool, &[1, 1, 2], &[], 5).await.unwrap().len(), 2, "duplicates never count twice");
 
+    // a failed draw puts the giveaway back so the next tick retries; one that has winners is never reopened
+    save_winners(&pool, id, &[w[0], w[0]]).await.unwrap();
+    assert_eq!(winners(&pool, id).await.unwrap().len(), 2, "earlier winners kept, duplicates ignored");
     claim_end(&pool, id).await.unwrap();
+    assert!(!reopen(&pool, id).await.unwrap(), "has winners");
+    let other = create(&pool, &new(1, -1, 3600), &by()).await.unwrap().unwrap();
+    claim_start(&pool, other).await.unwrap();
+    claim_end(&pool, other).await.unwrap();
+    assert!(reopen(&pool, other).await.unwrap() && !reopen(&pool, other).await.unwrap());
+    assert_eq!(get(&pool, other).await.unwrap().unwrap().status, "running");
     assert_eq!(enter(&pool, id, 99).await.unwrap(), Entered::Closed);
     assert!(!leave(&pool, id, 10).await.unwrap(), "no leaving after it ended");
     sqlx::query("UPDATE giveaways SET ends_at = now() - interval '40 days' WHERE id = $1").bind(id).execute(&pool).await.unwrap();

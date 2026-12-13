@@ -211,11 +211,15 @@ pub async fn winners(db: &PgPool, id: i64) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar("SELECT user_id FROM giveaway_winners WHERE giveaway_id = $1 ORDER BY user_id").bind(id).fetch_all(db).await
 }
 
+/// Saves winners in one statement, so a failure saves none of them.
 pub async fn save_winners(db: &PgPool, id: i64, users: &[i64]) -> sqlx::Result<()> {
-    for u in users {
-        sqlx::query("INSERT INTO giveaway_winners (giveaway_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(u).execute(db).await?;
-    }
+    sqlx::query("INSERT INTO giveaway_winners (giveaway_id, user_id) SELECT $1, u FROM unnest($2::bigint[]) AS u ON CONFLICT DO NOTHING").bind(id).bind(users).execute(db).await?;
     Ok(())
+}
+
+/// Puts an ended giveaway with no winners back to running, so the next tick draws again (after a draw that failed). True when it was reopened.
+pub async fn reopen(db: &PgPool, id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("UPDATE giveaways SET status = 'running' WHERE id = $1 AND status = 'ended' AND NOT EXISTS (SELECT 1 FROM giveaway_winners WHERE giveaway_id = $1)").bind(id).execute(db).await?.rows_affected() > 0)
 }
 
 /// `n` distinct members drawn at random from `candidates`, never from `exclude`.
