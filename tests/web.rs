@@ -190,7 +190,7 @@ async fn callback_needs_state_from_this_browser(pool: PgPool) {
 async fn moderation_pages_need_sign_in(pool: PgPool) {
     let base = serve(WebState { cfg: Arc::new(cfg()), db: pool, bot: None }).await;
     let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    for p in ["/cases", "/safety", "/automod?tab=rules&rule=fast", "/protection?tab=nuke", "/staff", "/members?tab=invites", "/roles?tab=commands", "/schedule?tab=autos", "/community?tab=forms"] {
+    for p in ["/cases", "/safety", "/automod?tab=rules&rule=fast", "/protection?tab=nuke", "/staff", "/members?tab=invites", "/roles?tab=commands", "/schedule?tab=autos", "/community?tab=forms", "/voice?tab=temp"] {
         let r = client.get(format!("{base}{p}")).send().await.unwrap();
         assert_eq!(r.status(), 303, "GET {p}");
         assert_eq!(r.headers()["location"], "/login", "GET {p}");
