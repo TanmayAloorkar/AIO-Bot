@@ -46,6 +46,7 @@ pub async fn run(ctx: serenity::Context, data: Data) {
         crate::protection::raid::tick(&ctx, &data).await;
         crate::staff::standby::sweep(&ctx, &data).await;
         crate::staff::status::tick(&ctx, &data).await;
+        crate::utility::members::hooks::tick(&ctx, &data).await;
         match jobs::due(&data.db, Utc::now()).await {
             Ok(list) => {
                 for job in list {

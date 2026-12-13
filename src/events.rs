@@ -25,8 +25,13 @@ pub async fn event_handler(
         serenity::FullEvent::GuildMemberAddition { new_member } => {
             // Raid, gate and alt run first; a member they quarantined, kicked or banned skips verification.
             // A member just quarantined skips the nickname filter.
-            if !join::on_join(ctx, data, new_member).await && !quarantine::on_member_join(ctx, data, new_member).await {
+            let acted = join::on_join(ctx, data, new_member).await;
+            if !acted && !quarantine::on_member_join(ctx, data, new_member).await {
                 check_member(ctx, data, new_member).await;
+            }
+            // Welcome and auto roles only for members Protection let in.
+            if !acted {
+                crate::utility::members::hooks::on_join(ctx, data, new_member).await;
             }
             audit::on_join(ctx, data, new_member).await
         }
@@ -42,6 +47,7 @@ pub async fn event_handler(
         }
         serenity::FullEvent::ChannelCreate { channel } => quarantine::on_channel_create(ctx, data, channel).await,
         serenity::FullEvent::GuildMemberRemoval { guild_id, user, member_data_if_available } => {
+            crate::utility::members::hooks::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await;
             audit::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await
         }
         serenity::FullEvent::VoiceStateUpdate { old, new } => audit::on_voice(ctx, data, old.as_ref(), new).await,
