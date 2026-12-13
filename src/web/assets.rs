@@ -10,7 +10,8 @@ pub const CSS: &str = r##":root{
   --font:"Atkinson Hyperlegible Mono",ui-monospace,monospace;
 }
 *{box-sizing:border-box}
-html{background:linear-gradient(145deg,var(--g1),var(--g2)) fixed}
+html{background:#0c0a15}
+body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:linear-gradient(179deg,#03020a 0%,#181329 60%)}
 html,body{margin:0;color:var(--text);font:14px/1.5 var(--font)}
 #stars{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
 .cap{text-transform:uppercase;letter-spacing:.14em;font-size:11px;color:var(--faint)}
@@ -238,35 +239,62 @@ label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
 .dc .btns{margin-top:8px}.dc .db{display:inline-block;background:#4e5058;color:#fff;border-radius:4px;padding:6px 14px;font-size:14px}
 "##;
 
-pub const JS: &str = r##"// Starfield: tiny stars that twinkle slowly, behind the page (decorative).
+pub const JS: &str = r##"// Starfield: small lavender stars that twinkle, drift with the pointer and glow near it, plus an occasional shooting star. Sits behind the page (decorative).
 const c = document.getElementById('stars');
 if (c) {
   const x = c.getContext('2d');
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  let stars = [], w = 0, h = 0, last = 0, raf = 0;
+  let stars = [], w = 0, h = 0, last = 0, raf = 0, shot = null, next = 3000;
+  let mx = -999, my = -999, ox = 0, oy = 0, tx = 0, ty = 0;
   const seed = () => {
     const d = Math.min(devicePixelRatio || 1, 2);
     w = innerWidth; h = innerHeight;
     c.width = w * d; c.height = h * d;
     x.setTransform(d, 0, 0, d, 0, 0);
-    stars = Array.from({ length: Math.min(260, Math.round(w * h / 7000)) }, () => ({
+    stars = Array.from({ length: Math.min(240, Math.round(w * h / 8000)) }, () => ({
       x: Math.random() * w, y: Math.random() * h,
-      s: Math.random() < .12 ? 1.6 : 1,
-      a: Math.random() * .5 + .25,
+      r: Math.random() * .7 + .4,
+      d: Math.random() * .6 + .4,
+      a: Math.random() * .5 + .35,
       f: Math.random() * 1.6 + .4,
       p: Math.random() * 6.28,
     }));
   };
+  addEventListener('pointermove', e => {
+    mx = e.clientX; my = e.clientY;
+    tx = (mx - w / 2) * .025; ty = (my - h / 2) * .025;
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { mx = my = -999; tx = ty = 0; });
   const paint = t => {
     x.clearRect(0, 0, w, h);
+    if (!calm.matches) { ox += (tx - ox) * .08; oy += (ty - oy) * .08; }
     for (const s of stars) {
+      const px = s.x - ox * s.d, py = s.y - oy * s.d;
+      const near = Math.hypot(mx - px, my - py) < 80;
       const k = calm.matches ? 1 : .55 + .45 * Math.sin(t / 1000 * s.f + s.p);
-      x.fillStyle = `rgba(235,228,255,${(s.a * k).toFixed(3)})`;
-      x.fillRect(s.x, s.y, s.s, s.s);
+      x.beginPath();
+      x.arc(px, py, near ? s.r + .5 : s.r, 0, 6.2832);
+      if (near) { x.fillStyle = '#808fff'; x.shadowColor = '#808fff'; x.shadowBlur = 6; }
+      else x.fillStyle = `rgba(183,182,242,${(s.a * k).toFixed(3)})`;
+      x.fill();
+      x.shadowBlur = 0;
+    }
+    if (calm.matches) return;
+    if (!shot && t > next) shot = { x: Math.random() * w * .5, y: Math.random() * h * .3, v: 9 + Math.random() * 5, len: 200 + Math.random() * 120, born: t };
+    if (shot) {
+      const a = Math.min(1, (t - shot.born) / 400);
+      const ex = shot.x - shot.len, ey = shot.y - shot.len * .2;
+      const g = x.createLinearGradient(shot.x, shot.y, ex, ey);
+      g.addColorStop(0, `rgba(138,156,255,${a})`);
+      g.addColorStop(1, 'rgba(138,156,255,0)');
+      x.strokeStyle = g; x.lineWidth = 1.5; x.lineCap = 'round';
+      x.beginPath(); x.moveTo(shot.x, shot.y); x.lineTo(ex, ey); x.stroke();
+      shot.x += shot.v; shot.y += shot.v * .2;
+      if (ex > w || shot.y > h + 50) { shot = null; next = t + 6000 + Math.random() * 9000; }
     }
   };
   const tick = t => {
-    if (t - last > 40) { last = t; paint(t); }
+    if (t - last > 33) { last = t; paint(t); }
     raf = requestAnimationFrame(tick);
   };
   const run = () => {
