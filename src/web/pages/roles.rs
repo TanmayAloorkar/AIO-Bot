@@ -37,7 +37,7 @@ fn edit_link(tab: &str, id: i64) -> String {
     format!(r#"<a class="btn ghost" href="/roles?tab={tab}&amp;edit={id}">Edit</a>"#)
 }
 
-fn excerpt(t: &str) -> String {
+pub fn excerpt(t: &str) -> String {
     let short: String = t.chars().take(60).collect();
     esc(&if t.chars().count() > 60 { format!("{short}…") } else { short })
 }
