@@ -59,6 +59,18 @@ pub async fn quiet_off_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     Ok(reply::done(Tone::Config, "Quiet hours off", &[], None))
 }
 
+/// Panel toggle: off when on, otherwise on with the saved window.
+pub async fn quiet_toggle_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
+    require_manage_server(inv).await?;
+    let mut s = store::settings(&inv.data.db, gid(inv)).await?;
+    s.quiet_enabled = !s.quiet_enabled;
+    if s.quiet_enabled && s.quiet_start == s.quiet_end {
+        return refuse("Set a window first: the start and end times must differ.");
+    }
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
+    time_view(inv).await
+}
+
 pub async fn time_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
     let s = store::settings(&inv.data.db, gid(inv)).await?;
