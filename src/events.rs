@@ -88,6 +88,7 @@ pub async fn event_handler(
         }
         serenity::FullEvent::InteractionCreate { interaction } => {
             crate::panel::handle(ctx, data, interaction).await;
+            crate::utility::panel::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
         serenity::FullEvent::ChannelDelete { channel, .. } => crate::staff::modmail::on_channel_delete(ctx, data, channel).await,

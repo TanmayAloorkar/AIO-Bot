@@ -146,16 +146,25 @@ pub async fn tick(ctx: &serenity::Context, data: &Data) {
 }
 
 #[cfg(test)]
+pub(crate) mod tests_support {
+    use super::MemberSettings;
+
+    pub fn settings() -> MemberSettings {
+        MemberSettings {
+            guild_id: 1, welcome_enabled: false, welcome_channel: None, welcome_embed: true, welcome_title: String::new(), welcome_text: "x".into(), welcome_colour: 0,
+            welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false, goodbye_enabled: false,
+            goodbye_channel: None, goodbye_embed: false, goodbye_text: "x".into(), autoroles_humans: vec![1], autoroles_bots: vec![2],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn autoroles_skip_when_verification_on() {
-        let s = MemberSettings {
-            guild_id: 1, welcome_enabled: false, welcome_channel: None, welcome_embed: true, welcome_title: String::new(), welcome_text: "x".into(), welcome_colour: 0,
-            welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false, goodbye_enabled: false,
-            goodbye_channel: None, goodbye_embed: false, goodbye_text: "x".into(), autoroles_humans: vec![1], autoroles_bots: vec![2],
-        };
+        let s = tests_support::settings();
         assert_eq!(roles_to_give(&s, false, "off"), vec![1]);
         assert!(roles_to_give(&s, false, "quiz").is_empty());
         assert_eq!(roles_to_give(&s, true, "quiz"), vec![2]);
