@@ -11,6 +11,24 @@ use std::time::Instant;
 /// When each count channel was last renamed (in memory: a restart allows one early rename).
 static RENAMED: LazyLock<Mutex<HashMap<u64, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Members Protection removed on join, so their leave gets no goodbye (raids would flood it).
+static REMOVED: LazyLock<Mutex<HashMap<u64, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn note_removed(user: u64) {
+    let mut m = REMOVED.lock().expect("lock");
+    m.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(300));
+    m.insert(user, Instant::now());
+}
+
+pub fn take_removed(user: u64) -> bool {
+    REMOVED.lock().expect("lock").remove(&user).is_some()
+}
+
+/// Welcome and auto roles only for members Protection let in who weren't already in quarantine.
+pub fn greets(protection_acted: bool, already_quarantined: bool) -> bool {
+    !protection_acted && !already_quarantined
+}
+
 /// Auto roles for a joiner; none while verification is on, so they can't skip it.
 pub fn roles_to_give(s: &MemberSettings, is_bot: bool, verify_mode: &str) -> Vec<i64> {
     if is_bot {
@@ -91,7 +109,7 @@ pub async fn send_goodbye(ctx: &serenity::Context, data: &Data, s: &MemberSettin
 }
 
 pub async fn on_leave(ctx: &serenity::Context, data: &Data, guild: GuildId, user: &User, member: Option<&Member>) {
-    if user.bot || guild != data.home_guild {
+    if user.bot || guild != data.home_guild || take_removed(user.id.get()) {
         return;
     }
     let s = match store::get(&data.db, guild.get() as i64).await {
@@ -138,9 +156,13 @@ pub async fn tick(ctx: &serenity::Context, data: &Data) {
         let last = RENAMED.lock().expect("lock").get(&ch.get()).copied();
         if should_rename(last, Instant::now(), &current, &name) {
             RENAMED.lock().expect("lock").insert(ch.get(), Instant::now());
-            if let Err(e) = ch.edit(&ctx.http, EditChannel::new().name(&name)).await {
-                tracing::warn!("members: renaming count channel {ch} failed: {e}");
-            }
+            // Spawned: a rate-limited rename sleeps inside serenity and must not hold up the scheduler.
+            let http = ctx.http.clone();
+            tokio::spawn(async move {
+                if let Err(e) = ch.edit(&http, EditChannel::new().name(&name)).await {
+                    tracing::warn!("members: renaming count channel {ch} failed: {e}");
+                }
+            });
         }
     }
 }
@@ -168,5 +190,20 @@ mod tests {
         assert_eq!(roles_to_give(&s, false, "off"), vec![1]);
         assert!(roles_to_give(&s, false, "quiz").is_empty());
         assert_eq!(roles_to_give(&s, true, "quiz"), vec![2]);
+    }
+
+    #[test]
+    fn no_greeting_for_removed_or_still_quarantined() {
+        assert!(greets(false, false));
+        assert!(!greets(true, false), "Protection acted");
+        assert!(!greets(false, true), "rejoined while still in quarantine");
+    }
+
+    #[test]
+    fn members_removed_on_join_get_no_goodbye() {
+        note_removed(42);
+        assert!(take_removed(42));
+        assert!(!take_removed(42), "only once");
+        assert!(!take_removed(43));
     }
 }

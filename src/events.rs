@@ -26,12 +26,17 @@ pub async fn event_handler(
             // Raid, gate and alt run first; a member they quarantined, kicked or banned skips verification.
             // A member just quarantined skips the nickname filter.
             let acted = join::on_join(ctx, data, new_member).await;
+            let (gid, uid) = (new_member.guild_id.get() as i64, new_member.user.id.get() as i64);
+            let already_quarantined = crate::safety::store::quarantine_get(&data.db, gid, uid).await.map(|q| q.is_some()).unwrap_or(false);
             if !acted && !quarantine::on_member_join(ctx, data, new_member).await {
                 check_member(ctx, data, new_member).await;
             }
-            // Welcome and auto roles only for members Protection let in.
-            if !acted {
-                crate::utility::members::hooks::on_join(ctx, data, new_member).await;
+            use crate::utility::members::hooks;
+            if acted {
+                hooks::note_removed(new_member.user.id.get());
+            }
+            if hooks::greets(acted, already_quarantined) {
+                hooks::on_join(ctx, data, new_member).await;
             }
             audit::on_join(ctx, data, new_member).await
         }

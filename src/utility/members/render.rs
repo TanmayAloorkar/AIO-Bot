@@ -67,8 +67,15 @@ pub fn validate(s: &MemberSettings) -> Result<(), UserError> {
     if s.welcome_text.trim().is_empty() || s.goodbye_text.trim().is_empty() {
         return bad("Welcome and goodbye messages can't be empty.");
     }
-    if len(&s.welcome_text) > if s.welcome_embed { 4096 } else { 2000 } || len(&s.goodbye_text) > 2000 {
-        return bad("That message is too long for Discord (2,000 characters, or 4,096 in an embed).");
+    // 4,000 rather than Discord's 4,096 so the panel's edit pop-up can hold it.
+    if len(&s.welcome_text) > if s.welcome_embed { 4000 } else { 2000 } || len(&s.goodbye_text) > 2000 {
+        return bad("That message is too long (2,000 characters, or 4,000 in an embed).");
+    }
+    if len(&s.welcome_image) > 400 || len(&s.welcome_button_url) > 400 {
+        return bad("Links can be at most 400 characters.");
+    }
+    if s.autoroles_humans.len() > 25 || s.autoroles_bots.len() > 25 {
+        return bad("At most 25 auto roles each for people and for bots.");
     }
     if !s.welcome_image.is_empty() && !web_url(&s.welcome_image) {
         return bad("The image must be a web link starting with https://.");
@@ -82,6 +89,10 @@ pub fn validate(s: &MemberSettings) -> Result<(), UserError> {
     Ok(())
 }
 
+fn cut(t: String, max: usize) -> String {
+    if t.chars().count() > max { t.chars().take(max).collect() } else { t }
+}
+
 fn only(user: u64) -> CreateAllowedMentions {
     CreateAllowedMentions::new().users([UserId::new(user)])
 }
@@ -90,7 +101,7 @@ fn only(user: u64) -> CreateAllowedMentions {
 pub fn welcome_message(s: &MemberSettings, v: &Vars, user: u64) -> CreateMessage {
     let mut m = CreateMessage::new().allowed_mentions(only(user));
     if s.welcome_embed {
-        let mut e = CreateEmbed::new().colour(s.welcome_colour as u32).title(fill(&s.welcome_title, v)).description(fill(&s.welcome_text, v));
+        let mut e = CreateEmbed::new().colour(s.welcome_colour as u32).title(cut(fill(&s.welcome_title, v), 256)).description(cut(fill(&s.welcome_text, v), 4096));
         if !s.welcome_image.is_empty() {
             e = e.image(&s.welcome_image);
         }
@@ -99,7 +110,7 @@ pub fn welcome_message(s: &MemberSettings, v: &Vars, user: u64) -> CreateMessage
         }
         m = m.content(&v.mention).embed(e);
     } else {
-        m = m.content(fill(&s.welcome_text, v));
+        m = m.content(cut(fill(&s.welcome_text, v), 2000));
     }
     if !s.welcome_button_label.is_empty() && !s.welcome_button_url.is_empty() {
         m = m.components(vec![CreateActionRow::Buttons(vec![CreateButton::new_link(&s.welcome_button_url).label(&s.welcome_button_label)])]);
@@ -109,7 +120,7 @@ pub fn welcome_message(s: &MemberSettings, v: &Vars, user: u64) -> CreateMessage
 
 /// The goodbye: pings nobody (the member has left).
 pub fn goodbye_message(s: &MemberSettings, v: &Vars) -> CreateMessage {
-    let text = fill(&s.goodbye_text, v);
+    let text = cut(fill(&s.goodbye_text, v), 2000);
     let m = CreateMessage::new().allowed_mentions(CreateAllowedMentions::new());
     if s.goodbye_embed { m.embed(CreateEmbed::new().colour(Tone::Members.colour()).description(text)) } else { m.content(text) }
 }
@@ -256,6 +267,19 @@ mod tests {
         assert!(validate(&s).is_ok());
         s.welcome_title = "x".repeat(257);
         assert!(validate(&s).unwrap_err().0.contains("256"));
+        let mut s = settings();
+        s.welcome_text = "x".repeat(4001);
+        assert!(validate(&s).is_err(), "pop-up holds at most 4000");
+        let mut s = settings();
+        s.welcome_image = format!("https://{}", "x".repeat(400));
+        assert!(validate(&s).is_err());
+        let mut s = settings();
+        s.welcome_button_label = "R".into();
+        s.welcome_button_url = format!("https://{}", "x".repeat(400));
+        assert!(validate(&s).is_err());
+        let mut s = settings();
+        s.autoroles_humans = (0..26).collect();
+        assert!(validate(&s).unwrap_err().0.contains("25"));
     }
 
     #[test]
@@ -269,6 +293,24 @@ mod tests {
         let g = serde_json::to_value(goodbye_message(&s, &vars())).unwrap();
         assert_eq!(g["content"], "Nova left");
         assert_eq!(g["allowed_mentions"]["parse"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn filled_text_is_cut_to_discord_limits() {
+        let mut s = settings();
+        s.welcome_embed = false;
+        s.welcome_text = "{user}".into();
+        let mut v = vars();
+        v.user = "n".repeat(3000);
+        let m = serde_json::to_value(welcome_message(&s, &v, 7)).unwrap();
+        assert_eq!(m["content"].as_str().unwrap().chars().count(), 2000);
+        s.welcome_embed = true;
+        s.welcome_title = "{user}".into();
+        let m = serde_json::to_value(welcome_message(&s, &v, 7)).unwrap();
+        assert_eq!(m["embeds"][0]["title"].as_str().unwrap().chars().count(), 256);
+        s.goodbye_text = "{user}".into();
+        let g = serde_json::to_value(goodbye_message(&s, &v)).unwrap();
+        assert_eq!(g["content"].as_str().unwrap().chars().count(), 2000);
     }
 
     #[test]

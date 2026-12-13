@@ -183,7 +183,7 @@ fn settings_view(s: &MemberSettings, which: Which) -> Views {
 
 fn role_menu(id: UtId, placeholder: &str, chosen: &[i64]) -> CreateActionRow {
     let defaults = (!chosen.is_empty()).then(|| chosen.iter().map(|r| RoleId::new(*r as u64)).collect());
-    CreateActionRow::SelectMenu(CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::Role { default_roles: defaults }).placeholder(placeholder).min_values(0).max_values(10))
+    CreateActionRow::SelectMenu(CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::Role { default_roles: defaults }).placeholder(placeholder).min_values(0).max_values(25))
 }
 
 async fn autoroles_view(inv: &Invoker<'_>, s: &MemberSettings) -> Result<Views, Error> {

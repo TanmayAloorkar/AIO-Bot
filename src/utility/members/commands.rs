@@ -19,10 +19,11 @@ pub fn kind_label(k: &str) -> &'static str {
 /// `#baa3ff` or `baa3ff` → colour value.
 pub fn parse_colour(s: &str) -> Result<i32, UserError> {
     let h = s.trim().trim_start_matches('#');
-    if h.len() != 6 {
+    // from_str_radix alone would take a leading sign, giving a colour Discord rejects.
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(UserError("Give a colour like #baa3ff.".into()));
     }
-    i32::from_str_radix(h, 16).map_err(|_| UserError("Give a colour like #baa3ff.".into()))
+    Ok(i32::from_str_radix(h, 16).expect("six hex digits"))
 }
 
 fn gid(inv: &Invoker<'_>) -> i64 {
@@ -106,7 +107,7 @@ fn role_list(ids: &[i64]) -> String {
 
 pub async fn autoroles_view(inv: &Invoker<'_>, s: &MemberSettings) -> Result<CreateEmbed, Error> {
     let verify = crate::safety::store::get_settings(&inv.data.db, gid(inv)).await?.verify_mode;
-    let note = (verify != "off").then_some("Verification is on, so people get these only… never: use Roles given on pass instead. Bot roles still apply.");
+    let note = (verify != "off").then_some("Verification is on, so people don't get these on join: use Roles given on pass (Safety) instead. Bot roles still apply.");
     Ok(reply::done(Tone::Members, "🎭 Auto roles", &[("For people", role_list(&s.autoroles_humans)), ("For bots", role_list(&s.autoroles_bots))], note))
 }
 
@@ -203,16 +204,25 @@ pub async fn counters_view(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     Ok(reply::list(Tone::Members, "🔢 Member counts", intro, &[(&format!("{} of {MAX_COUNTERS}", list.len()), lines)]))
 }
 
+/// The count channel's name template: default when empty, must hold `{count}`, at most 90 characters.
+pub fn counter_template(kind: &str, template: &str) -> Result<String, UserError> {
+    if !KINDS.iter().any(|(k, _)| *k == kind) {
+        return Err(UserError("Pick what to count: all members, humans, bots or boosts.".into()));
+    }
+    let t = if template.trim().is_empty() { format!("{}: {{count}}", kind_label(kind)) } else { template.trim().to_string() };
+    if !t.contains("{count}") {
+        return Err(UserError("The name needs {count} where the number goes, like Members: {count}.".into()));
+    }
+    if t.chars().count() > 90 {
+        return Err(UserError("Keep the name to 90 characters.".into()));
+    }
+    Ok(t)
+}
+
 /// Creates a locked voice channel showing the count, and tracks it.
 pub async fn counter_add_core(inv: &Invoker<'_>, kind: &str, template: &str) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
-    if !KINDS.iter().any(|(k, _)| *k == kind) {
-        return Err(UserError("Pick what to count: all members, humans, bots or boosts.".into()).into());
-    }
-    let template = if template.trim().is_empty() { format!("{}: {{count}}", kind_label(kind)) } else { template.trim().to_string() };
-    if !template.contains("{count}") {
-        return Err(UserError("The name needs {count} where the number goes, like Members: {count}.".into()).into());
-    }
+    let template = counter_template(kind, template)?;
     if store::counters(&inv.data.db, gid(inv)).await?.len() >= MAX_COUNTERS {
         return Err(UserError(format!("At most {MAX_COUNTERS} count channels. Remove one first.")).into());
     }
@@ -541,6 +551,16 @@ mod tests {
         assert_eq!(parse_colour("BAA3FF").unwrap(), 0xbaa3ff);
         assert!(parse_colour("purple").is_err());
         assert!(parse_colour("#1234567").is_err());
+        assert!(parse_colour("-abcde").is_err() && parse_colour("+abcde").is_err());
+        assert_eq!(parse_colour("#ffffff").unwrap(), 0xffffff);
+    }
+
+    #[test]
+    fn counter_template_checked() {
+        assert_eq!(counter_template("humans", " ").unwrap(), "Humans: {count}");
+        assert!(counter_template("all", "Members").is_err());
+        assert!(counter_template("all", &format!("{{count}}{}", "x".repeat(95))).is_err());
+        assert!(counter_template("nope", "").is_err());
     }
 
     #[test]
