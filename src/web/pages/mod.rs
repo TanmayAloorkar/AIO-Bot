@@ -8,6 +8,7 @@ pub mod overview;
 pub mod permissions;
 pub mod protection;
 pub mod safety;
+pub mod members;
 pub mod staff;
 pub mod tabbed;
 

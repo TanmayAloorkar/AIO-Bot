@@ -201,6 +201,16 @@ label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
 .rules{display:flex;flex-direction:column;gap:2px}
 .rules .cap{margin-top:12px}
 .preview{border-left:3px solid var(--lav);white-space:pre-wrap}
+
+.tscroll{overflow-x:auto}
+.log td.num,.log th.num{text-align:right;font-variant-numeric:tabular-nums;padding-right:0}
+.dc{background:#313338;border-radius:var(--r);padding:16px;font-family:"gg sans","Noto Sans",system-ui,sans-serif;font-size:15px;color:#dbdee1;max-width:520px}
+.dc .msg{display:flex;gap:14px}.dc .bot{width:40px;height:40px;border-radius:50%;background:var(--lav);color:#111;display:grid;place-items:center;font-weight:700;flex:none}
+.dc .who{font-weight:600;color:#fff}.dc .tag{background:#5865f2;color:#fff;font-size:11px;padding:1px 4px;border-radius:3px;margin-left:4px}
+.dc .dt{margin-top:2px;line-height:1.4;overflow-wrap:anywhere}
+.dc .emb{margin-top:4px;background:#2b2d31;border-left:4px solid var(--lav);border-radius:4px;padding:10px 14px 12px}
+.dc .et{font-weight:700;color:#fff}.dc .ed{margin-top:6px;line-height:1.4;overflow-wrap:anywhere}.dc .efo{margin-top:10px;font-size:12px;color:#b5bac1}
+.dc .btns{margin-top:8px}.dc .db{display:inline-block;background:#4e5058;color:#fff;border-radius:4px;padding:6px 14px;font-size:14px}
 "##;
 
 pub const JS: &str = r##"// Starfield (decorative).
