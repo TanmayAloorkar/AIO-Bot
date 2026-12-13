@@ -3,6 +3,7 @@ pub mod overview;
 pub mod web;
 pub mod duration;
 pub mod text;
+pub mod engage;
 pub mod utility;
 pub mod events;
 pub mod settings;
