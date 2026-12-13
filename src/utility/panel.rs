@@ -5,6 +5,7 @@ use crate::moderation::perms::require_manage_server;
 use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{self, Tone};
 use crate::utility::members::commands::{self as mc, KINDS};
+use crate::utility::roles::{commands as rc, logic::EmbedInput, store as rstore};
 use crate::utility::members::render::{serverinfo_embed, userinfo_embed};
 use crate::utility::members::store::{self, MemberSettings};
 use crate::{Context, Data, Error, UserError};
@@ -42,6 +43,66 @@ pub enum UtId {
     RolesBots,
     CounterAdd,
     CounterRemove,
+    Roles,
+    RList(RKind),
+    RAdd(RKind),
+    RDel(RKind),
+    RPost,
+    EmbedHome,
+    RChannel(Pick),
+    AddModal(RKind),
+    EmbedModal(i64),
+    StickyModal(i64),
+}
+
+/// The lists in the Roles & responses category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RKind {
+    Menus,
+    Commands,
+    Keywords,
+    Tags,
+    Stickies,
+}
+
+impl RKind {
+    fn token(self) -> &'static str {
+        match self {
+            RKind::Menus => "m",
+            RKind::Commands => "c",
+            RKind::Keywords => "k",
+            RKind::Tags => "t",
+            RKind::Stickies => "s",
+        }
+    }
+
+    fn from_token(t: &str) -> Option<Self> {
+        Some(match t {
+            "m" => RKind::Menus,
+            "c" => RKind::Commands,
+            "k" => RKind::Keywords,
+            "t" => RKind::Tags,
+            "s" => RKind::Stickies,
+            _ => return None,
+        })
+    }
+
+    /// The response kind stored for it, if it is one.
+    fn response_kind(self) -> Option<&'static str> {
+        match self {
+            RKind::Commands => Some("command"),
+            RKind::Keywords => Some("keyword"),
+            RKind::Tags => Some("tag"),
+            _ => None,
+        }
+    }
+}
+
+/// What a channel pick leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Embed,
+    Sticky,
 }
 
 fn w(x: Which) -> &'static str {
@@ -73,6 +134,17 @@ impl UtId {
             UtId::RolesBots => "rb".into(),
             UtId::CounterAdd => "ma".into(),
             UtId::CounterRemove => "mr".into(),
+            UtId::Roles => "r".into(),
+            UtId::RList(k) => format!("rl:{}", k.token()),
+            UtId::RAdd(k) => format!("ra:{}", k.token()),
+            UtId::RDel(k) => format!("rd:{}", k.token()),
+            UtId::RPost => "rq".into(),
+            UtId::EmbedHome => "re".into(),
+            UtId::RChannel(Pick::Embed) => "rc:e".into(),
+            UtId::RChannel(Pick::Sticky) => "rc:s".into(),
+            UtId::AddModal(k) => format!("ma:{}", k.token()),
+            UtId::EmbedModal(c) => format!("me:{c}"),
+            UtId::StickyModal(c) => format!("ms:{c}"),
         };
         format!("ut:{s}")
     }
@@ -89,6 +161,14 @@ impl UtId {
             Some(("t", t)) => UtId::Toggle(which(t)?),
             Some(("y", t)) => UtId::Style(which(t)?),
             Some(("c", t)) => UtId::Channel(which(t)?),
+            Some(("rl", t)) => UtId::RList(RKind::from_token(t)?),
+            Some(("ra", t)) => UtId::RAdd(RKind::from_token(t)?),
+            Some(("rd", t)) => UtId::RDel(RKind::from_token(t)?),
+            Some(("rc", "e")) => UtId::RChannel(Pick::Embed),
+            Some(("rc", "s")) => UtId::RChannel(Pick::Sticky),
+            Some(("ma", t)) => UtId::AddModal(RKind::from_token(t)?),
+            Some(("me", c)) => UtId::EmbedModal(c.parse().ok()?),
+            Some(("ms", c)) => UtId::StickyModal(c.parse().ok()?),
             Some(("e", t)) => UtId::Edit(which(t)?),
             Some(("x", t)) => UtId::Test(which(t)?),
             Some(_) => return None,
@@ -106,6 +186,9 @@ impl UtId {
                 "rb" => UtId::RolesBots,
                 "ma" => UtId::CounterAdd,
                 "mr" => UtId::CounterRemove,
+                "r" => UtId::Roles,
+                "rq" => UtId::RPost,
+                "re" => UtId::EmbedHome,
                 _ => return None,
             },
         })
@@ -126,8 +209,27 @@ pub fn home() -> Views {
     let e = CreateEmbed::new()
         .colour(Tone::Panel.colour())
         .title("🧰 Utility panel")
-        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts");
-    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary)])])
+        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts\n**🎭 Roles & responses** — role menus, custom commands, auto respond, tags, sticky notes, embedder");
+    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary), btn(UtId::Roles, "🎭 Roles & responses", ButtonStyle::Primary)])])
+}
+
+pub fn roles_home() -> Views {
+    let e = CreateEmbed::new()
+        .colour(Tone::Members.colour())
+        .title("🎭 Roles & responses")
+        .description("Staff tools (Manage Server). Add and remove here; the dashboard and slash commands have every option.")
+        .field("Roles", "**Role menus** — buttons, selects or reactions that give roles", false)
+        .field("Replies", "**Custom commands** · **Auto respond** · **Tags**", false)
+        .field("Messages", "**Sticky notes** — kept at the bottom of a channel\n**Embedder** — post an embed", false);
+    let p = ButtonStyle::Primary;
+    let s = ButtonStyle::Secondary;
+    (
+        e,
+        vec![
+            CreateActionRow::Buttons(vec![btn(UtId::RList(RKind::Menus), "Role menus", p), btn(UtId::RList(RKind::Commands), "Custom commands", p), btn(UtId::RList(RKind::Keywords), "Auto respond", p), btn(UtId::RList(RKind::Tags), "Tags", p)]),
+            CreateActionRow::Buttons(vec![btn(UtId::RList(RKind::Stickies), "Sticky notes", s), btn(UtId::EmbedHome, "Embedder", s), back(UtId::Home)]),
+        ],
+    )
 }
 
 pub fn members() -> Views {
@@ -255,6 +357,117 @@ pub fn apply_edit(s: &mut MemberSettings, which: Which, v: &[String]) -> Result<
     Ok(())
 }
 
+fn pick_row(id: UtId, placeholder: &str, opts: &[(String, String)]) -> Option<CreateActionRow> {
+    if opts.is_empty() {
+        return None;
+    }
+    let o = opts.iter().take(25).map(|(v, l)| CreateSelectMenuOption::new(l.chars().take(100).collect::<String>(), v.clone())).collect();
+    Some(CreateActionRow::SelectMenu(CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::String { options: o }).placeholder(placeholder)))
+}
+
+fn channel_row(id: UtId, placeholder: &str) -> CreateActionRow {
+    CreateActionRow::SelectMenu(
+        CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::Channel { channel_types: Some(vec![ChannelType::Text, ChannelType::News]), default_channels: None }).placeholder(placeholder),
+    )
+}
+
+/// A list in Roles & responses with its add / remove controls.
+async fn r_view(inv: &Invoker<'_>, k: RKind) -> Result<Views, Error> {
+    require_manage_server(inv).await?;
+    let gid = inv.guild_id.get() as i64;
+    let db = &inv.data.db;
+    let mut rows: Vec<CreateActionRow> = vec![];
+    let embed = match k {
+        RKind::Menus => {
+            let opts: Vec<(String, String)> = rstore::menus(db, gid).await?.into_iter().map(|m| (m.id.to_string(), m.name)).collect();
+            rows.extend(pick_row(UtId::RPost, "Post or update a menu…", &opts));
+            rows.extend(pick_row(UtId::RDel(k), "Delete a menu and its message…", &opts));
+            rc::menus_view(inv).await?
+        }
+        RKind::Stickies => {
+            rows.push(channel_row(UtId::RChannel(Pick::Sticky), "Set a sticky note in…"));
+            let name = |c: i64| inv.ctx.cache.guild(inv.guild_id).and_then(|g| g.channels.get(&ChannelId::new(c as u64)).map(|x| format!("#{}", x.name))).unwrap_or_else(|| c.to_string());
+            let opts: Vec<(String, String)> = rstore::stickies(db, gid).await?.into_iter().map(|s| (s.channel_id.to_string(), name(s.channel_id))).collect();
+            rows.extend(pick_row(UtId::RDel(k), "Remove a sticky note…", &opts));
+            rc::stickies_view(inv).await?
+        }
+        _ => {
+            let kind = k.response_kind().expect("response kind");
+            rows.push(CreateActionRow::Buttons(vec![btn(UtId::RAdd(k), "Add or replace", ButtonStyle::Primary)]));
+            let opts: Vec<(String, String)> = rstore::responses(db, gid).await?.into_iter().filter(|r| r.kind == kind).map(|r| (r.id.to_string(), r.trigger)).collect();
+            rows.extend(pick_row(UtId::RDel(k), "Remove one…", &opts));
+            rc::responses_view(inv, kind).await?
+        }
+    };
+    rows.push(CreateActionRow::Buttons(vec![back(UtId::Roles)]));
+    Ok((embed, rows))
+}
+
+fn embed_home() -> Views {
+    let e = CreateEmbed::new().colour(Tone::Members.colour()).title("Embedder").description("Pick the channel to post in, then fill in the pop-up. For images, footers, author lines and link buttons use /embed send. To edit an embed the bot posted, use /embed edit.");
+    (e, vec![channel_row(UtId::RChannel(Pick::Embed), "Channel to post in…"), CreateActionRow::Buttons(vec![back(UtId::Roles)])])
+}
+
+fn text_in(id: &str, label: &str, style: InputTextStyle, max: u16, required: bool) -> CreateActionRow {
+    CreateActionRow::InputText(CreateInputText::new(style, label, id).max_length(max).required(required))
+}
+
+fn roles_modal(id: UtId, picked: Option<i64>) -> CreateModal {
+    let short = InputTextStyle::Short;
+    let para = InputTextStyle::Paragraph;
+    match id {
+        UtId::RAdd(k) => {
+            let (title, name_label) = match k {
+                RKind::Commands => ("Add a custom command", "Name (used with the prefix)"),
+                RKind::Keywords => ("Add an auto response", "Words that trigger it"),
+                _ => ("Add a tag", "Name"),
+            };
+            CreateModal::new(UtId::AddModal(k).encode(), title).components(vec![text_in("a", name_label, short, 64, true), text_in("b", "Reply", para, 2000, true)])
+        }
+        UtId::RChannel(Pick::Sticky) => CreateModal::new(UtId::StickyModal(picked.unwrap_or(0)).encode(), "Sticky note").components(vec![text_in("a", "Note", para, 2000, true), text_in("b", "Embed title (leave empty for plain text)", short, 256, false)]),
+        _ => CreateModal::new(UtId::EmbedModal(picked.unwrap_or(0)).encode(), "Post an embed").components(vec![
+            text_in("a", "Title", short, 256, false),
+            text_in("b", "Description", para, 4000, false),
+            text_in("c", "Colour, like #baa3ff", short, 7, false),
+            text_in("d", "Image link", short, 400, false),
+            text_in("e", "Footer", short, 2048, false),
+        ]),
+    }
+}
+
+async fn on_roles_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction, id: UtId) -> Result<(), Error> {
+    let inv = Invoker::from_interaction(ctx, data, mi.guild_id.expect("checked in handle"), &mi.user);
+    let v = modal_values(mi);
+    let get = |i: usize| v.get(i).map(|x| x.trim().to_string()).unwrap_or_default();
+    let res: Result<Result<Views, CreateEmbed>, Error> = async {
+        Ok(match id {
+            UtId::AddModal(k) => {
+                let kind = k.response_kind().ok_or_else(|| UserError("This pop-up is out of date.".into()))?;
+                rc::upsert_text(&inv, kind, &get(0), &get(1)).await?;
+                Ok(r_view(&inv, k).await?)
+            }
+            UtId::StickyModal(ch) => {
+                let _ = rc::sticky_save_core(&inv, ch, &get(0), !get(1).is_empty(), &get(1)).await?;
+                Ok(r_view(&inv, RKind::Stickies).await?)
+            }
+            UtId::EmbedModal(ch) => {
+                let input = EmbedInput { title: get(0), description: get(1), colour: get(2), image: get(3), footer: get(4), ..Default::default() };
+                Err(rc::embed_send_core(&inv, ch, &input).await?)
+            }
+            _ => return Err(UserError("This pop-up is out of date.".into()).into()),
+        })
+    }
+    .await;
+    let eph = mi.message.as_ref().is_some_and(|m| m.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL)));
+    let r = match res {
+        Ok(Ok(views)) => respond(eph, views),
+        Ok(Err(e)) => single(e),
+        Err(e) => single(outcome_of(id.encode(), false, Err(e))),
+    };
+    mi.create_response(&ctx.http, r).await?;
+    Ok(())
+}
+
 pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &serenity::Interaction) {
     let res = match interaction {
         serenity::Interaction::Component(ci) if ci.data.custom_id.starts_with("ut:") && ci.guild_id == Some(data.home_guild) => on_component(ctx, data, ci).await,
@@ -296,11 +509,20 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     let eph = ci.message.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL));
     let inv = Invoker::from_interaction(ctx, data, ci.guild_id.expect("checked in handle"), &ci.user);
     // Slow actions (Discord calls) answer after a deferral.
-    if matches!(id, UtId::Test(_) | UtId::CounterAdd | UtId::CounterRemove | UtId::UserPick) {
+    if matches!(id, UtId::Test(_) | UtId::CounterAdd | UtId::CounterRemove | UtId::UserPick | UtId::RPost) {
         ci.defer_ephemeral(&ctx.http).await?;
         let res = slow(&inv, ci, id).await;
         let e = outcome_of(id, false, res);
         ci.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(e).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
+        return Ok(());
+    }
+    if let UtId::RAdd(_) | UtId::RChannel(_) = id {
+        let channel = picked(ci).first().and_then(|v| v.parse::<i64>().ok());
+        let res = match require_manage_server(&inv).await {
+            Ok(()) => CreateInteractionResponse::Modal(roles_modal(id, channel)),
+            Err(e) => single(outcome_of(id.encode(), false, Err(e))),
+        };
+        ci.create_response(&ctx.http, res).await?;
         return Ok(());
     }
     if let UtId::Edit(which) = id {
@@ -371,7 +593,35 @@ async fn fast(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
             require_manage_server(inv).await?;
             counters_view(inv).await?
         }
-        UtId::UserPick | UtId::Test(_) | UtId::CounterAdd | UtId::CounterRemove | UtId::Edit(_) => return Ok(None),
+        UtId::Roles => {
+            require_manage_server(inv).await?;
+            roles_home()
+        }
+        UtId::RList(k) => r_view(inv, k).await?,
+        UtId::EmbedHome => {
+            require_manage_server(inv).await?;
+            embed_home()
+        }
+        UtId::RDel(k) => {
+            let target = first_id().ok_or_else(|| UserError("Pick one to remove.".into()))?;
+            match k {
+                RKind::Menus => drop(rc::menu_delete_core(inv, target).await?),
+                RKind::Stickies => drop(rc::sticky_delete_core(inv, target).await?),
+                _ => rc::response_delete_core(inv, target).await?,
+            }
+            r_view(inv, k).await?
+        }
+        UtId::UserPick
+        | UtId::Test(_)
+        | UtId::CounterAdd
+        | UtId::CounterRemove
+        | UtId::Edit(_)
+        | UtId::RPost
+        | UtId::RAdd(_)
+        | UtId::RChannel(_)
+        | UtId::AddModal(_)
+        | UtId::EmbedModal(_)
+        | UtId::StickyModal(_) => return Ok(None),
     }))
 }
 
@@ -385,6 +635,10 @@ async fn slow(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
             let c = first.parse::<u64>().map_err(|_| UserError("Pick a count channel.".into()))?;
             mc::counter_remove_core(inv, ChannelId::new(c), true).await
         }
+        UtId::RPost => {
+            let m = first.parse::<i64>().map_err(|_| UserError("Pick a menu.".into()))?;
+            rc::menu_post_core(inv, m).await
+        }
         UtId::UserPick => {
             let u = first.parse::<u64>().map_err(|_| UserError("Pick a member.".into()))?;
             let user = serenity::UserId::new(u).to_user(inv.ctx).await?;
@@ -396,7 +650,11 @@ async fn slow(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
 }
 
 async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -> Result<(), Error> {
-    let Some(UtId::Edit(which)) = UtId::decode(&mi.data.custom_id) else { return Ok(()) };
+    let decoded = UtId::decode(&mi.data.custom_id);
+    if let Some(id @ (UtId::AddModal(_) | UtId::EmbedModal(_) | UtId::StickyModal(_))) = decoded {
+        return on_roles_modal(ctx, data, mi, id).await;
+    }
+    let Some(UtId::Edit(which)) = decoded else { return Ok(()) };
     let inv = Invoker::from_interaction(ctx, data, mi.guild_id.expect("checked in handle"), &mi.user);
     let values = modal_values(mi);
     let res = async {
@@ -453,6 +711,8 @@ mod tests {
         use Which::*;
         let all = [
             UtId::Home, UtId::Members, UtId::UserInfo, UtId::UserPick, UtId::ServerInfo, UtId::Invites, UtId::Settings(Welcome), UtId::Settings(Goodbye), UtId::AutoRoles, UtId::Counters,
+            UtId::Roles, UtId::RList(RKind::Menus), UtId::RList(RKind::Stickies), UtId::RAdd(RKind::Tags), UtId::RDel(RKind::Keywords), UtId::RPost, UtId::EmbedHome,
+            UtId::RChannel(Pick::Embed), UtId::RChannel(Pick::Sticky), UtId::AddModal(RKind::Commands), UtId::EmbedModal(1_234_567_890_123_456_789), UtId::StickyModal(42),
             UtId::Toggle(Welcome), UtId::Toggle(Goodbye), UtId::Style(Welcome), UtId::Style(Goodbye), UtId::Dm, UtId::Channel(Welcome), UtId::Channel(Goodbye), UtId::Edit(Welcome),
             UtId::Edit(Goodbye), UtId::Test(Welcome), UtId::Test(Goodbye), UtId::RolesPeople, UtId::RolesBots, UtId::CounterAdd, UtId::CounterRemove,
         ];
@@ -477,7 +737,11 @@ mod tests {
     #[test]
     fn home_has_members() {
         let (_, rows) = home();
-        assert_eq!(ids(&rows), [UtId::Members.encode()]);
+        assert_eq!(ids(&rows), [UtId::Members.encode(), UtId::Roles.encode()]);
+        let got = ids(&roles_home().1);
+        for id in [UtId::RList(RKind::Menus), UtId::RList(RKind::Commands), UtId::RList(RKind::Keywords), UtId::RList(RKind::Tags), UtId::RList(RKind::Stickies), UtId::EmbedHome, UtId::Home] {
+            assert!(got.contains(&id.encode()), "{got:?}");
+        }
         let (_, rows) = members();
         let got = ids(&rows);
         for id in [UtId::UserInfo, UtId::ServerInfo, UtId::Invites, UtId::Settings(Which::Welcome), UtId::Settings(Which::Goodbye), UtId::AutoRoles, UtId::Counters, UtId::Home] {

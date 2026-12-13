@@ -55,7 +55,8 @@ pub fn list(tone: Tone, title: &str, intro: Option<&str>, groups: &[(&str, Vec<S
     }
     // Discord rejects empty field values.
     for (name, lines) in groups.iter().filter(|(_, l)| !l.is_empty()) {
-        e = e.field(*name, cut(&lines.join("\n"), 1024), false);
+        // Discord rejects empty field names too; a zero-width space passes.
+        e = e.field(if name.is_empty() { "\u{200b}" } else { name }, cut(&lines.join("\n"), 1024), false);
     }
     e
 }
@@ -68,6 +69,14 @@ pub async fn send(ctx: Context<'_>, embed: CreateEmbed) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_fields_never_have_empty_names() {
+        let e = list(Tone::Members, "T", None, &[("", vec!["a".into()]), ("Named", vec!["b".into()])]);
+        let v = serde_json::to_value(e).unwrap();
+        assert!(v["fields"].as_array().unwrap().iter().all(|f| !f["name"].as_str().unwrap().is_empty()));
+        assert_eq!(v["fields"][1]["name"], "Named");
+    }
 
     #[test]
     fn builders() {

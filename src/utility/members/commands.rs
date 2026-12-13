@@ -30,8 +30,28 @@ fn gid(inv: &Invoker<'_>) -> i64 {
     inv.guild_id.get() as i64
 }
 
+/// Permissions a role must not carry to be handed out automatically or from a menu.
+const STAFF_PERMS: Permissions = Permissions::ADMINISTRATOR
+    .union(Permissions::MANAGE_GUILD)
+    .union(Permissions::MANAGE_ROLES)
+    .union(Permissions::MANAGE_CHANNELS)
+    .union(Permissions::MANAGE_MESSAGES)
+    .union(Permissions::MANAGE_WEBHOOKS)
+    .union(Permissions::MANAGE_NICKNAMES)
+    .union(Permissions::MANAGE_THREADS)
+    .union(Permissions::KICK_MEMBERS)
+    .union(Permissions::BAN_MEMBERS)
+    .union(Permissions::MODERATE_MEMBERS)
+    .union(Permissions::MENTION_EVERYONE)
+    .union(Permissions::VIEW_AUDIT_LOG);
+
+/// True when a role carries no staff permission.
+pub fn role_is_safe(perms: Permissions) -> bool {
+    !perms.intersects(STAFF_PERMS)
+}
+
 /// Auto roles must be real, not managed, and below the bot (it hands them out).
-async fn check_roles(inv: &Invoker<'_>, roles: &[i64]) -> Result<(), Error> {
+pub(crate) async fn check_roles(inv: &Invoker<'_>, roles: &[i64]) -> Result<(), Error> {
     if roles.is_empty() {
         return Ok(());
     }
@@ -41,6 +61,9 @@ async fn check_roles(inv: &Invoker<'_>, roles: &[i64]) -> Result<(), Error> {
         let role = g.roles.get(&RoleId::new(*r as u64)).ok_or_else(|| UserError("That role no longer exists.".into()))?;
         if role.managed || role.id.get() == inv.guild_id.get() {
             return Err(UserError(format!("@{} can't be given out (it's managed by Discord or an integration).", role.name)).into());
+        }
+        if !role_is_safe(role.permissions) {
+            return Err(UserError(format!("@{} has staff permissions, so it can't be handed out automatically or from a menu.", role.name)).into());
         }
         if role.position >= top {
             return Err(UserError(format!("@{} is not below my highest role, so I can't give it.", role.name)).into());
@@ -561,6 +584,14 @@ mod tests {
         assert!(counter_template("all", "Members").is_err());
         assert!(counter_template("all", &format!("{{count}}{}", "x".repeat(95))).is_err());
         assert!(counter_template("nope", "").is_err());
+    }
+
+    #[test]
+    fn staff_permission_roles_are_refused() {
+        assert!(role_is_safe(Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES));
+        assert!(!role_is_safe(Permissions::ADMINISTRATOR));
+        assert!(!role_is_safe(Permissions::SEND_MESSAGES | Permissions::BAN_MEMBERS));
+        assert!(!role_is_safe(Permissions::MANAGE_ROLES) && !role_is_safe(Permissions::MENTION_EVERYONE));
     }
 
     #[test]
