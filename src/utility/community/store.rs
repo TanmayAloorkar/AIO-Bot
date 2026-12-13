@@ -93,6 +93,11 @@ pub async fn set_suggestion_message(db: &PgPool, id: i64, message: i64) -> sqlx:
     Ok(())
 }
 
+pub async fn delete_suggestion(db: &PgPool, id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM suggestions WHERE id = $1").bind(id).execute(db).await?;
+    Ok(())
+}
+
 pub async fn get_suggestion(db: &PgPool, id: i64) -> sqlx::Result<Option<Suggestion>> {
     sqlx::query_as(&format!("SELECT {SUG_COLS} FROM suggestions WHERE id = $1")).bind(id).fetch_optional(db).await
 }
