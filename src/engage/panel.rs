@@ -3,6 +3,7 @@
 use super::community::commands as cc;
 use super::community::commands::Feature;
 use super::community::store;
+use super::giveaways::{commands as gc, store as gs};
 use super::rewards::{commands as rc, logic as rl, store as rs};
 use crate::invoker::Invoker;
 use crate::moderation::perms::require_manage_server;
@@ -92,6 +93,13 @@ pub enum PId {
     Home,
     Community,
     Rewards,
+    Giveaways,
+    /// Opens the "start a giveaway" pop-up.
+    GStart,
+    /// End, cancel or reroll the giveaway picked from a menu.
+    GEnd,
+    GCancel,
+    GReroll,
     R(RF),
     RTog(RT),
     RPick(RP),
@@ -128,6 +136,7 @@ pub enum M {
     Boost,
     Milestone,
     Event,
+    Giveaway,
 }
 
 fn f_tok(f: Feature) -> &'static str {
@@ -156,7 +165,7 @@ fn f_from(t: &str) -> Option<Feature> {
 const TS: [(T, &str); 6] = [(T::Daily, "d"), (T::Weekly, "w"), (T::Intros, "i"), (T::Star, "s"), (T::Mail, "m"), (T::Boost, "b")];
 const PS: [(P, &str); 7] = [(P::Announce, "a"), (P::Daily, "d"), (P::Weekly, "w"), (P::Intros, "i"), (P::Star, "s"), (P::Mail, "m"), (P::Boost, "b")];
 const XS: [(X, &str); 4] = [(X::Daily, "d"), (X::Weekly, "w"), (X::IntroButton, "i"), (X::MailPanel, "m")];
-const MS: [(M, &str); 5] = [(M::Daily, "d"), (M::Weekly, "w"), (M::Boost, "b"), (M::Milestone, "l"), (M::Event, "e")];
+const MS: [(M, &str); 6] = [(M::Daily, "d"), (M::Weekly, "w"), (M::Boost, "b"), (M::Milestone, "l"), (M::Event, "e"), (M::Giveaway, "g")];
 const RFS: [(RF, &str); 6] = [(RF::Levels, "l"), (RF::Points, "p"), (RF::Rep, "r"), (RF::Badges, "b"), (RF::Events, "e"), (RF::Spotlight, "s")];
 const RTS: [(RT, &str); 5] = [(RT::Xp, "x"), (RT::Announce, "a"), (RT::Replace, "r"), (RT::Rep, "p"), (RT::Spot, "s")];
 const RPS: [(RP, &str); 2] = [(RP::LevelUp, "l"), (RP::Spot, "s")];
@@ -176,6 +185,11 @@ impl PId {
             PId::Home => "h".to_string(),
             PId::Community => "c".to_string(),
             PId::Rewards => "rw".to_string(),
+            PId::Giveaways => "gv".to_string(),
+            PId::GStart => "gs".to_string(),
+            PId::GEnd => "ge".to_string(),
+            PId::GCancel => "gc".to_string(),
+            PId::GReroll => "gr".to_string(),
             PId::R(f) => format!("r:{}", tok(&RFS, f)),
             PId::RTog(t) => format!("rt:{}", tok(&RTS, t)),
             PId::RPick(p) => format!("rp:{}", tok(&RPS, p)),
@@ -204,6 +218,11 @@ impl PId {
             "h" => return Some(PId::Home),
             "c" => return Some(PId::Community),
             "rw" => return Some(PId::Rewards),
+            "gv" => return Some(PId::Giveaways),
+            "gs" => return Some(PId::GStart),
+            "ge" => return Some(PId::GEnd),
+            "gc" => return Some(PId::GCancel),
+            "gr" => return Some(PId::GReroll),
             "am" => return Some(PId::AddMs),
             "rm" => return Some(PId::RmMs),
             "es" => return Some(PId::EvStart),
@@ -263,8 +282,9 @@ pub fn home() -> Views {
         .title("🌱 Engagement")
         .description("Keep the server lively. Everything here can also be done with slash commands; the dashboard has every option.")
         .field("Community interaction", "Announcements, daily and weekly questions, introductions, starboard, mail list, boost messages", false)
-        .field("Rewards & progression", "Levels and milestone roles, points, reputation, badges, event rewards, member spotlight", false);
-    (e, vec![CreateActionRow::Buttons(vec![btn(PId::Community, "Community interaction", ButtonStyle::Primary), btn(PId::Rewards, "Rewards & progression", ButtonStyle::Primary)])])
+        .field("Rewards & progression", "Levels and milestone roles, points, reputation, badges, event rewards, member spotlight", false)
+        .field("Giveaways", "Start, schedule, end and reroll giveaways with entry requirements", false);
+    (e, vec![CreateActionRow::Buttons(vec![btn(PId::Community, "Community interaction", ButtonStyle::Primary), btn(PId::Rewards, "Rewards & progression", ButtonStyle::Primary), btn(PId::Giveaways, "Giveaways", ButtonStyle::Primary)])])
 }
 
 fn community() -> Views {
@@ -342,6 +362,25 @@ async fn rewards_view(inv: &Invoker<'_>, f: RF) -> Result<Views, Error> {
     })
 }
 
+async fn giveaways_view(inv: &Invoker<'_>) -> Result<Views, Error> {
+    let g = inv.guild_id.get() as i64;
+    let embed = gc::list_core(inv).await?;
+    let label = |x: &gs::Giveaway| (x.id.to_string(), format!("#{} {}", x.id, x.prize));
+    let running: Vec<(String, String)> = gs::active(&inv.data.db, g).await?.iter().filter(|x| x.status == "running").map(label).collect();
+    let scheduled_or_running: Vec<(String, String)> = gs::active(&inv.data.db, g).await?.iter().map(label).collect();
+    let ended: Vec<(String, String)> = gs::recent(&inv.data.db, g, 25).await?.iter().filter(|x| x.status == "ended").map(label).collect();
+    let mut rows = vec![CreateActionRow::Buttons(vec![btn(PId::GStart, "Start a giveaway", ButtonStyle::Primary)])];
+    rows.extend(string_pick(PId::GEnd, "End one now and pick winners…", &running));
+    rows.extend(string_pick(PId::GCancel, "Cancel one…", &scheduled_or_running));
+    rows.extend(string_pick(PId::GReroll, "Reroll an ended one…", &ended));
+    rows.push(back(PId::Home));
+    Ok((embed, rows))
+}
+
+fn input_opt(id: &str, label: &str, max: u16) -> CreateActionRow {
+    CreateActionRow::InputText(CreateInputText::new(InputTextStyle::Short, label, id).max_length(max).required(false))
+}
+
 fn num_of(t: &str) -> Result<i64, Error> {
     t.trim().replace(',', "").parse::<i64>().map_err(|_| UserError("Give whole numbers, like 50.".into()).into())
 }
@@ -401,6 +440,12 @@ fn input(id: &str, label: &str, style: InputTextStyle, max: u16) -> CreateAction
 fn modal_for(id: PId) -> Option<CreateModal> {
     Some(match id {
         PId::AddQ(w) => CreateModal::new(PId::Modal(if w { M::Weekly } else { M::Daily }).encode(), if w { "Add a weekly question" } else { "Add a daily question" }).components(vec![input("q", "The question", InputTextStyle::Paragraph, 300)]),
+        PId::GStart => CreateModal::new(PId::Modal(M::Giveaway).encode(), "Start a giveaway").components(vec![
+            input("p", "Prize", InputTextStyle::Short, 100),
+            input("d", "How long, like 2h or 1d", InputTextStyle::Short, 10),
+            input("w", "Number of winners", InputTextStyle::Short, 2),
+            input_opt("s", "Start later, like 3h (leave empty to start now)", 10),
+        ]),
         PId::AddMs => CreateModal::new(PId::Modal(M::Milestone).encode(), "Milestone role").components(vec![input("l", "Level (1 to 500)", InputTextStyle::Short, 3)]),
         PId::EvStart => CreateModal::new(PId::Modal(M::Event).encode(), "Event reward").components(vec![
             input("n", "Event name", InputTextStyle::Short, 60),
@@ -433,8 +478,9 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     let eph = ci.message.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL));
     let first = picked(ci).into_iter().next().unwrap_or_default();
     // Pop-ups (staff).
-    if let PId::AddQ(_) | PId::EditBoost | PId::AddMs | PId::EvStart = id {
-        let r = match require_manage_server(&inv).await {
+    if let PId::AddQ(_) | PId::EditBoost | PId::AddMs | PId::EvStart | PId::GStart = id {
+        let staff = if id == PId::GStart { gc::require_giveaway_staff(&inv).await } else { require_manage_server(&inv).await };
+        let r = match staff {
             Ok(()) => CreateInteractionResponse::Modal(modal_for(id).expect("modal ids")),
             Err(e) => single(outcome_of("engage panel", false, Err(e))),
         };
@@ -484,6 +530,19 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             Err(_) => Err(UserError("Pick a role.".into()).into()),
         };
         ci.create_response(&ctx.http, single(outcome_of("engage panel", false, res))).await?;
+        return Ok(());
+    }
+    if let PId::GEnd | PId::GCancel | PId::GReroll = id {
+        ci.defer_ephemeral(&ctx.http).await?;
+        let res = match first.parse::<i64>() {
+            Ok(n) => match id {
+                PId::GEnd => gc::end_core(&inv, n).await,
+                PId::GCancel => gc::cancel_core(&inv, n).await,
+                _ => gc::reroll_core(&inv, n, None).await,
+            },
+            Err(_) => Err(UserError("Pick a giveaway.".into()).into()),
+        };
+        ci.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
         return Ok(());
     }
     if id == PId::AnnNew {
@@ -568,6 +627,7 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
                 feature_view(&inv, f).await
             }
             PId::Rewards => Ok(rewards_home()),
+            PId::Giveaways => giveaways_view(&inv).await,
             PId::R(f) => rewards_view(&inv, f).await,
             PId::RTog(t) => {
                 let s = rs::settings(&inv.data.db, inv.guild_id.get() as i64).await?;
@@ -654,6 +714,10 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
             },
             Err(e) => Err(e),
         },
+        M::Giveaway => match num_of(&get(2)) {
+            Ok(w) => gc::start_core(&inv, gs::settings(&inv.data.db, inv.guild_id.get() as i64).await?.default_channel.or(Some(mi.channel_id.get() as i64)), &get(0), &get(1), w, (None, 0, 0, 0), Some(&get(3))).await,
+            Err(e) => Err(e),
+        },
         M::Event => match async { Ok::<_, Error>((num_of(&get(1))?, num_of(&get(2))?, num_of(&get(3))?)) }.await {
             Ok((p, x, mins)) => rc::event_start_core(&inv, mi.channel_id.get() as i64, &get(0), p, x, mins, None).await,
             Err(e) => Err(e),
@@ -702,7 +766,7 @@ mod tests {
         all.extend(PS.iter().map(|(p, _)| PId::Pick(*p)));
         all.extend(XS.iter().map(|(x, _)| PId::Post(*x)));
         all.extend(MS.iter().map(|(m, _)| PId::Modal(*m)));
-        all.extend([PId::Rewards, PId::AddMs, PId::RmMs, PId::EvStart, PId::SpotNow, PId::Ms(25), PId::Ms(500)]);
+        all.extend([PId::Giveaways, PId::GStart, PId::GEnd, PId::GCancel, PId::GReroll, PId::Rewards, PId::AddMs, PId::RmMs, PId::EvStart, PId::SpotNow, PId::Ms(25), PId::Ms(500)]);
         all.extend(RFS.iter().map(|(f, _)| PId::R(*f)));
         all.extend(RTS.iter().map(|(t, _)| PId::RTog(*t)));
         all.extend(RPS.iter().map(|(p, _)| PId::RPick(*p)));
@@ -718,6 +782,7 @@ mod tests {
     fn home_and_community_link_every_feature() {
         assert!(ids(&home().1).contains(&PId::Community.encode()));
         assert!(ids(&home().1).contains(&PId::Rewards.encode()));
+        assert!(ids(&home().1).contains(&PId::Giveaways.encode()));
         let got = ids(&community().1);
         for f in [Feature::Announce, Feature::Questions, Feature::Intros, Feature::Starboard, Feature::Mail, Feature::Boost] {
             assert!(got.contains(&PId::F(f).encode()), "{got:?}");
@@ -737,7 +802,7 @@ mod tests {
 
     #[test]
     fn pop_ups_exist_for_their_buttons() {
-        for id in [PId::AddQ(false), PId::AddQ(true), PId::EditBoost, PId::AddMs, PId::EvStart] {
+        for id in [PId::AddQ(false), PId::AddQ(true), PId::EditBoost, PId::AddMs, PId::EvStart, PId::GStart] {
             let m = serde_json::to_value(modal_for(id).unwrap()).unwrap();
             let target = PId::decode(m["custom_id"].as_str().unwrap());
             assert!(matches!(target, Some(PId::Modal(_))), "{id:?}");
