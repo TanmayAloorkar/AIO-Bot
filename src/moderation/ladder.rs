@@ -19,7 +19,7 @@ impl LadderAction {
             Self::Ban => "ban",
         }
     }
-    fn parse(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "timeout" => Self::Timeout,
             "kick" => Self::Kick,
