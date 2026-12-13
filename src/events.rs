@@ -83,6 +83,7 @@ pub async fn event_handler(
             engine::on_message(ctx, data, new_message).await;
             crate::utility::roles::hooks::on_message(ctx, data, new_message).await;
             crate::utility::community::hooks::on_message(ctx, data, new_message).await;
+            crate::engage::rewards::hooks::on_message(ctx, data, new_message).await;
             crate::engage::community::hooks::on_message(ctx, data, new_message).await;
             crate::staff::on_message(ctx, data, new_message).await
         }
@@ -107,6 +108,7 @@ pub async fn event_handler(
             crate::utility::voice::hooks::handle(ctx, data, interaction).await;
             crate::engage::community::hooks::handle(ctx, data, interaction).await;
             crate::engage::panel::handle(ctx, data, interaction).await;
+            crate::engage::rewards::hooks::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
         serenity::FullEvent::ReactionAdd { add_reaction } => {
