@@ -96,6 +96,7 @@ pub async fn event_handler(
             crate::panel::handle(ctx, data, interaction).await;
             crate::utility::panel::handle(ctx, data, interaction).await;
             crate::utility::roles::hooks::handle(ctx, data, interaction).await;
+            crate::utility::schedule::hooks::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
         serenity::FullEvent::ReactionAdd { add_reaction } => crate::utility::roles::hooks::on_reaction(ctx, data, add_reaction, true).await,

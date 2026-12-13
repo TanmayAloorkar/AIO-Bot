@@ -220,9 +220,10 @@ pub struct Reminder {
     pub channel_id: i64,
     pub text: String,
     pub due_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
 }
 
-const REM_COLS: &str = "id, guild_id, user_id, channel_id, text, due_at";
+const REM_COLS: &str = "id, guild_id, user_id, channel_id, text, due_at, created_at";
 
 pub async fn add_reminder(db: &PgPool, guild: i64, user: i64, channel: i64, text: &str, due: DateTime<Utc>) -> sqlx::Result<i64> {
     sqlx::query_scalar("INSERT INTO reminders (guild_id, user_id, channel_id, text, due_at) VALUES ($1,$2,$3,$4,$5) RETURNING id").bind(guild).bind(user).bind(channel).bind(text).bind(due).fetch_one(db).await
@@ -295,6 +296,18 @@ pub async fn get_birthday(db: &PgPool, guild: i64, user: i64) -> sqlx::Result<Op
 pub async fn mark_announced(db: &PgPool, guild: i64, user: i64, year: i32) -> sqlx::Result<()> {
     sqlx::query("UPDATE birthdays SET announced_year = $3 WHERE guild_id = $1 AND user_id = $2").bind(guild).bind(user).bind(year).execute(db).await?;
     Ok(())
+}
+
+/// Marks this year's announcement as taken. False when it already was (another tick got there first).
+pub async fn claim_birthday(db: &PgPool, guild: i64, user: i64, year: i32) -> sqlx::Result<bool> {
+    Ok(sqlx::query("UPDATE birthdays SET announced_year = $3 WHERE guild_id = $1 AND user_id = $2 AND announced_year IS DISTINCT FROM $3")
+        .bind(guild)
+        .bind(user)
+        .bind(year)
+        .execute(db)
+        .await?
+        .rows_affected()
+        > 0)
 }
 
 pub async fn set_role_given(db: &PgPool, guild: i64, user: i64, on: Option<NaiveDate>) -> sqlx::Result<()> {

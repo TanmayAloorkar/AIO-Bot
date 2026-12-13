@@ -37,6 +37,7 @@ CREATE TABLE reminders (
     channel_id BIGINT NOT NULL,
     text TEXT NOT NULL,
     due_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     done BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX reminders_due ON reminders (due_at) WHERE NOT done;
