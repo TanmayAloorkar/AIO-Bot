@@ -82,6 +82,7 @@ pub fn router(state: WebState) -> Router {
         .route("/schedule", get(pages::schedule::get).post(pages::schedule::post))
         .route("/community", get(pages::community::get).post(pages::community::post))
         .route("/voice", get(pages::voice::get).post(pages::voice::post))
+        .route("/engage", get(pages::engage::get).post(pages::engage::post))
         .route("/access", get(pages::access::get).post(pages::access::post))
         .route("/access/signout-all", post(pages::access::sign_out_everyone))
         .route("/assets/app.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=3600")], assets::CSS) }))

@@ -10,6 +10,7 @@ pub mod protection;
 pub mod safety;
 pub mod members;
 pub mod community;
+pub mod engage;
 pub mod roles;
 pub mod voice;
 pub mod schedule;

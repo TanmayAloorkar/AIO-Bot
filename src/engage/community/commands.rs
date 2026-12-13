@@ -399,6 +399,22 @@ pub async fn boost_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, channel:
     view(inv, Feature::Boost).await
 }
 
+/// Empties one optional setting (the cores keep the old value for "not given", so clearing is its own step).
+pub async fn clear_core(inv: &Invoker<'_>, which: &str) -> Result<(), Error> {
+    change(inv, |s| {
+        match which {
+            "qotd_role" => s.qotd_role = None,
+            "qotw_role" => s.qotw_role = None,
+            "intro_role" => s.intro_role = None,
+            "boost_channel" => s.boost_channel = None,
+            _ => return Err(UserError("That setting can't be cleared.".into())),
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
+
 // ---- Slash commands ----
 
 fn here(ctx: Context<'_>) -> i64 {
