@@ -1,7 +1,7 @@
 //! Safety: verification (with the quiz), quarantine and protected roles, lockdown.
 
 use super::form::{area, channel_select, chosen, field, group, on, picked, picker, row, select, text, text_channels};
-use super::permissions::pickable_roles;
+use super::permissions::{assignable_roles, pickable_roles};
 use super::tabbed::{self, Fields, TabbedPage, View};
 use super::Names;
 use crate::invoker::Invoker;
@@ -76,7 +76,7 @@ impl TabbedPage for Safety {
                     &(field("vm", "Mode", &select("vm", "mode", &opts(&[("off", "Off"), ("button", "Button"), ("quiz", "Quiz")]), &s.verify_mode))
                         + &field("vr", "Quiz answers", &select("vr", "review", &opts(&[("staff", "Staff approve each member"), ("auto", "Pass automatically")]), &s.verify_review))
                         + &field("vc", "Channel", &channel_select("vc", "channel", &chans, s.verify_channel_id, "#"))
-                        + &group("vroles", "Roles given on pass", &picker("vroles", &roles, &s.verify_roles, "@"))
+                        + &group("vroles", "Roles given on pass", &picker("vroles", &assignable_roles(staff), &s.verify_roles, "@"))
                         + &field("vd", "Message text", &area("vd", "desc", &s.verify_description, 3))
                         + r#"<button class="btn" type="submit" name="repost" value="1">Save and repost the verify message</button>"#),
                 ) + &row("Quiz", "Up to 5 questions. Answers are matched loosely. Leave a pair empty to drop it.", None, &qs);
@@ -92,7 +92,7 @@ impl TabbedPage for Safety {
                     "Quarantine",
                     "Holds suspicious members in one channel until staff decide.",
                     None,
-                    &(field("qr", "Quarantine role", &channel_select("qr", "role", &roles, s.quarantine_role_id, "@"))
+                    &(field("qr", "Quarantine role", &channel_select("qr", "role", &assignable_roles(staff), s.quarantine_role_id, "@"))
                         + &field("qc", "Review channel", &channel_select("qc", "review", &chans, s.review_channel_id, "#"))
                         + &field("qd", "Deny does", &select("qd", "deny", &opts(&[("kick", "Kick"), ("ban", "Ban")]), &s.deny_action))),
                 ) + &row("Protected roles", "Members with these roles can never be punished by the bot or by mods.", None, &group("prot", "Roles", &picker("prot", &roles, &g.protected_roles, "@")));

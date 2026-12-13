@@ -98,15 +98,31 @@ pub fn plan_overrides(ticks: &HashMap<CommandKey, Vec<i64>>, mod_roles: &[i64], 
         .collect()
 }
 
-/// Roles a member could pick: not @everyone, not managed by an integration, below the bot's top role, highest first.
-pub fn pickable_roles(staff: &Staff) -> Vec<(i64, String)> {
+/// Roles to offer, highest first: never @everyone or integration-managed roles; with `assignable`,
+/// only roles below the bot's top role (the ones the bot itself hands out).
+pub fn role_choices(roles: &[(i64, u16, bool, &str)], everyone: i64, bot_top: u16, assignable: bool) -> Vec<(i64, String)> {
+    let mut v: Vec<_> = roles.iter().filter(|r| r.0 != everyone && !r.2 && (!assignable || r.1 < bot_top)).collect();
+    v.sort_by_key(|r| std::cmp::Reverse(r.1));
+    v.into_iter().map(|r| (r.0, r.3.to_string())).collect()
+}
+
+fn roles_from_cache(staff: &Staff, assignable: bool) -> Vec<(i64, String)> {
     let Some(g) = staff.bot.ctx.cache.guild(staff.bot.data.home_guild) else { return vec![] };
     let me = staff.bot.ctx.cache.current_user().id;
-    // Bot not in the member cache: keep every role; the cores still refuse roles above it.
+    // Bot not in the member cache: offer every role; the cores still refuse roles above it.
     let top = g.members.get(&me).map_or(u16::MAX, |m| m.roles.iter().filter_map(|r| g.roles.get(r)).map(|r| r.position).max().unwrap_or(0));
-    let mut v: Vec<_> = g.roles.values().filter(|r| r.id.get() != g.id.get() && !r.managed && r.position < top).map(|r| (r.position, r.id.get() as i64, r.name.to_string())).collect();
-    v.sort_by_key(|r| std::cmp::Reverse(r.0));
-    v.into_iter().map(|(_, id, n)| (id, n)).collect()
+    let roles: Vec<_> = g.roles.values().map(|r| (r.id.get() as i64, r.position, r.managed, r.name.as_str())).collect();
+    role_choices(&roles, g.id.get() as i64, top, assignable)
+}
+
+/// Roles a member could pick for a list (mod roles, ignored roles, trusted…): not @everyone, not managed.
+pub fn pickable_roles(staff: &Staff) -> Vec<(i64, String)> {
+    roles_from_cache(staff, false)
+}
+
+/// Roles the bot gives or takes (verify, quarantine, Standby): also below the bot's top role.
+pub fn assignable_roles(staff: &Staff) -> Vec<(i64, String)> {
+    roles_from_cache(staff, true)
 }
 
 pub fn role_picker(prefix: &str, all: &[(i64, String)], chosen: &[i64], editable: bool) -> String {
@@ -114,7 +130,13 @@ pub fn role_picker(prefix: &str, all: &[(i64, String)], chosen: &[i64], editable
     let chips: String = all
         .iter()
         .map(|(id, n)| format!(r#"<label class="chip"><input type="checkbox" name="{prefix}{id}" value="1"{}{disabled}> @{}</label>"#, if chosen.contains(id) { " checked" } else { "" }, esc(n)))
-        .collect();
+        .collect::<String>()
+        // Chosen roles the list leaves out stay ticked, so saving the page never drops them.
+        + &chosen
+            .iter()
+            .filter(|c| !all.iter().any(|(id, _)| id == *c))
+            .map(|c| format!(r#"<label class="chip"><input type="checkbox" name="{prefix}{c}" value="1" checked{disabled}> role {c}</label>"#))
+            .collect::<String>();
     format!(r#"<div class="chips" role="group">{chips}</div>"#)
 }
 
@@ -216,6 +238,22 @@ pub async fn post(staff: Staff, State(state): State<WebState>, Form(form): Form<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn role_picker_keeps_chosen_roles_it_cannot_list() {
+        // A mod role missing from the pick list must still be sent back ticked, or a save drops it.
+        let h = role_picker("mr:", &[(1, "Mods".into())], &[1, 9], true);
+        assert!(h.contains(r#"name="mr:9" value="1" checked"#), "{h}");
+    }
+
+    #[test]
+    fn role_choices_keep_high_roles_unless_assignable() {
+        let roles = [(1, 0, false, "everyone"), (2, 5, false, "Admin"), (3, 2, false, "Member"), (4, 1, true, "BotRole")];
+        let all: Vec<i64> = role_choices(&roles, 1, 3, false).iter().map(|r| r.0).collect();
+        assert_eq!(all, vec![2, 3]);
+        let low: Vec<i64> = role_choices(&roles, 1, 3, true).iter().map(|r| r.0).collect();
+        assert_eq!(low, vec![3]);
+    }
     use crate::moderation::access::{CommandKey, Overrides};
 
     fn names() -> Names {

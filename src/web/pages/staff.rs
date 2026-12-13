@@ -1,7 +1,7 @@
 //! Staff & modmail: modmail and appeals, the staff channel, sub-staff and Standby.
 
 use super::form::{categories, channel_select, checked, checks, chosen, field, group, int, on, picked, picker, row, switch, text_channels};
-use super::permissions::pickable_roles;
+use super::permissions::{assignable_roles, pickable_roles};
 use super::tabbed::{self, Fields, TabbedPage, View};
 use super::Names;
 use crate::invoker::Invoker;
@@ -65,7 +65,7 @@ impl TabbedPage for StaffPage {
                         "Sub-staff get a few commands for a while when a mod is away.",
                         None,
                         &(group("sub", "Sub-staff roles", &picker("sub", &roles, &s.substaff_roles, "@"))
-                            + &field("sr", "Standby role", &channel_select("sr", "sr", &roles, s.standby_role, "@"))
+                            + &field("sr", "Standby role", &channel_select("sr", "sr", &assignable_roles(staff), s.standby_role, "@"))
                             + &group("cmd", "Commands while on Standby", &checks("cmd", &cmds(), &s.standby_commands))
                             + &field("max", "Longest session", &super::form::num("max", "max", s.standby_max_mins.into(), "minutes"))),
                     ),
