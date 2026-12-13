@@ -51,6 +51,19 @@ pub async fn quiet_set_core(inv: &Invoker<'_>, start: &str, end: &str) -> Result
     Ok(reply::done(Tone::Config, "Quiet hours on", &[("From", logic::fmt_hhmm(a)), ("Until", logic::fmt_hhmm(b))], Some("Auto messages that respect quiet hours and birthday posts wait until the window ends.")))
 }
 
+/// Dashboard: saves the switch and the window together. A window may be left equal only while quiet hours are off.
+pub async fn quiet_save_core(inv: &Invoker<'_>, enabled: bool, start: &str, end: &str) -> Result<(), Error> {
+    require_manage_server(inv).await?;
+    let (a, b) = (hhmm_or_none(start)?, hhmm_or_none(end)?);
+    if enabled && a == b {
+        return refuse("Quiet hours need different start and end times.");
+    }
+    let mut s = store::settings(&inv.data.db, gid(inv)).await?;
+    (s.quiet_enabled, s.quiet_start, s.quiet_end) = (enabled, a, b);
+    store::save_settings(&inv.data.db, &s, &inv.by()).await?;
+    Ok(())
+}
+
 pub async fn quiet_off_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     require_manage_server(inv).await?;
     let mut s = store::settings(&inv.data.db, gid(inv)).await?;
@@ -116,6 +129,22 @@ pub async fn auto_save_core(inv: &Invoker<'_>, name: &str, channel: i64, kind: &
         &[("Name", format!("`{name}`")), ("Channel", format!("<#{channel}>")), ("Runs", logic::describe_schedule(&a)), ("Next", format!("<t:{}:R>", a.next_run.timestamp()))],
         Some("Auto messages never ping anyone."),
     ))
+}
+
+/// Turns an auto message on or off without touching its schedule.
+pub async fn auto_enable_core(inv: &Invoker<'_>, name: &str, enabled: bool) -> Result<(), Error> {
+    require_manage_server(inv).await?;
+    let Some(mut a) = store::auto_by_name(&inv.data.db, gid(inv), &name.trim().to_lowercase()).await? else { return refuse("There is no auto message with that name.") };
+    if a.enabled == enabled {
+        return Ok(());
+    }
+    a.enabled = enabled;
+    if enabled {
+        let s = store::settings(&inv.data.db, gid(inv)).await?;
+        a.next_run = logic::next_run(a.every_mins, a.daily_at, Utc::now(), s.utc_offset_mins);
+    }
+    store::save_auto(&inv.data.db, &a, &inv.by()).await?;
+    Ok(())
 }
 
 pub async fn auto_delete_core(inv: &Invoker<'_>, name: &str) -> Result<CreateEmbed, Error> {

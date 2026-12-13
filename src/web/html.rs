@@ -33,6 +33,7 @@ pub enum NavItem {
     Staff,
     Members,
     Roles,
+    Schedule,
     Access,
 }
 
@@ -49,6 +50,7 @@ impl NavItem {
             NavItem::Staff => "/staff",
             NavItem::Members => "/members",
             NavItem::Roles => "/roles",
+            NavItem::Schedule => "/schedule",
             NavItem::Access => "/access",
         }
     }
@@ -65,6 +67,7 @@ impl NavItem {
             NavItem::Staff => "Staff &amp; modmail",
             NavItem::Members => "Members",
             NavItem::Roles => "Roles &amp; responses",
+            NavItem::Schedule => "Scheduling",
             NavItem::Access => "Dashboard access",
         }
     }
@@ -111,7 +114,7 @@ pub fn page(shell: &Shell, body: &str) -> String {
         log = nav(NavItem::ChangeLog, a),
         perms = nav(NavItem::Permissions, a),
         modn = [NavItem::Cases, NavItem::Safety, NavItem::AutoMod, NavItem::Protection, NavItem::Staff].into_iter().map(|n| nav(n, a)).collect::<String>(),
-        util = [NavItem::Members, NavItem::Roles].into_iter().map(|n| nav(n, a)).collect::<String>(),
+        util = [NavItem::Members, NavItem::Roles, NavItem::Schedule].into_iter().map(|n| nav(n, a)).collect::<String>(),
         access = nav(NavItem::Access, a),
         ini = initial(shell.user_name),
         user = esc(shell.user_name),
