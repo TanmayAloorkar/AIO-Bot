@@ -452,8 +452,13 @@ fn new_response(kind: &str, trigger: String, text: String, matching: &str, embed
     }
 }
 
+/// A response with the defaults the panel uses: commands and auto responses reply to the message and wait 5 seconds; tags have no cooldown.
+pub(crate) fn quick_response(kind: &str, trigger: &str, text: &str) -> Response {
+    new_response(kind, trigger.trim().into(), text.replace("\\n", "\n"), "contains", false, None, kind != "tag", false, Some(if kind == "tag" { 0 } else { 5 }))
+}
+
 /// Add or replace: an existing response with the same kind and trigger is updated.
-async fn upsert(inv: &Invoker<'_>, mut r: Response) -> Result<(), Error> {
+pub(crate) async fn upsert(inv: &Invoker<'_>, mut r: Response) -> Result<(), Error> {
     if let Some(old) = store::response_by_trigger(&inv.data.db, gid(inv), &r.kind, &normalize_trigger(&r.trigger)).await? {
         r.id = old.id;
         r.channels = old.channels;
