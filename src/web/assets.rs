@@ -10,8 +10,9 @@ pub const CSS: &str = r##":root{
   --font:"Atkinson Hyperlegible Mono",ui-monospace,monospace;
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:linear-gradient(145deg,var(--g1),var(--g2)) fixed;color:var(--text);font:14px/1.5 var(--font)}
-#stars{position:fixed;inset:0;pointer-events:none;z-index:0}
+html{background:linear-gradient(145deg,var(--g1),var(--g2)) fixed}
+html,body{margin:0;color:var(--text);font:14px/1.5 var(--font)}
+#stars{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
 .cap{text-transform:uppercase;letter-spacing:.14em;font-size:11px;color:var(--faint)}
 .lav{color:var(--lav)} .pink{color:var(--pink)}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -145,7 +146,25 @@ table{width:100%;border-collapse:collapse}
   .main{padding:0 16px 40px}
   .top{margin:0 -16px 20px;padding:0 16px}
 }
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+/* motion */
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+@keyframes grow{from{transform:scaleY(.05)}}
+@keyframes pop{from{opacity:0;transform:translateY(12px)}}
+@keyframes pulse{50%{opacity:.4}}
+@keyframes breathe{50%{box-shadow:0 0 22px rgba(174,158,255,.35)}}
+.main>*{animation:rise .4s cubic-bezier(.2,.7,.2,1) backwards}
+.main>*:nth-child(2){animation-delay:.04s}.main>*:nth-child(3){animation-delay:.08s}.main>*:nth-child(4){animation-delay:.12s}.main>*:nth-child(n+5){animation-delay:.16s}
+.lbox{animation:rise .5s cubic-bezier(.2,.7,.2,1) backwards}
+.bars i{transform-origin:bottom;animation:grow .7s cubic-bezier(.2,.7,.2,1) backwards}
+.savebar:not(.hidden){animation:pop .25s cubic-bezier(.2,.7,.2,1)}
+.dot{animation:pulse 2.4s ease-in-out infinite}
+.mark{animation:breathe 4s ease-in-out infinite}
+.nav,.btn,.tab,.chip,.fix,.card,.in,.switcher{transition:background-color .15s,border-color .15s,color .15s,box-shadow .15s,transform .15s}
+.btn:active,.fix:active{transform:translateY(1px)}
+.btn.pri:hover{box-shadow:0 0 22px rgba(174,158,255,.45)}
+.card:hover{border-color:var(--line-2)}
+.mnav[open] .nav{animation:rise .25s ease backwards}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
 /* app additions */
 a{color:inherit}
 .nav{display:flex}
@@ -219,18 +238,46 @@ label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
 .dc .btns{margin-top:8px}.dc .db{display:inline-block;background:#4e5058;color:#fff;border-radius:4px;padding:6px 14px;font-size:14px}
 "##;
 
-pub const JS: &str = r##"// Starfield (decorative).
+pub const JS: &str = r##"// Starfield: tiny stars that twinkle slowly, behind the page (decorative).
 const c = document.getElementById('stars');
 if (c) {
   const x = c.getContext('2d');
-  const draw = () => {
-    c.width = innerWidth; c.height = innerHeight;
-    for (let i = 0; i < 180; i++) {
-      x.fillStyle = `rgba(255,255,255,${Math.random() * .6 + .1})`;
-      x.fillRect(Math.random() * c.width, Math.random() * c.height, Math.random() < .1 ? 2 : 1, Math.random() < .1 ? 2 : 1);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  let stars = [], w = 0, h = 0, last = 0, raf = 0;
+  const seed = () => {
+    const d = Math.min(devicePixelRatio || 1, 2);
+    w = innerWidth; h = innerHeight;
+    c.width = w * d; c.height = h * d;
+    x.setTransform(d, 0, 0, d, 0, 0);
+    stars = Array.from({ length: Math.min(260, Math.round(w * h / 7000)) }, () => ({
+      x: Math.random() * w, y: Math.random() * h,
+      s: Math.random() < .12 ? 1.6 : 1,
+      a: Math.random() * .5 + .25,
+      f: Math.random() * 1.6 + .4,
+      p: Math.random() * 6.28,
+    }));
+  };
+  const paint = t => {
+    x.clearRect(0, 0, w, h);
+    for (const s of stars) {
+      const k = calm.matches ? 1 : .55 + .45 * Math.sin(t / 1000 * s.f + s.p);
+      x.fillStyle = `rgba(235,228,255,${(s.a * k).toFixed(3)})`;
+      x.fillRect(s.x, s.y, s.s, s.s);
     }
   };
-  draw(); addEventListener('resize', draw);
+  const tick = t => {
+    if (t - last > 40) { last = t; paint(t); }
+    raf = requestAnimationFrame(tick);
+  };
+  const run = () => {
+    cancelAnimationFrame(raf);
+    paint(performance.now());
+    if (!calm.matches && !document.hidden) raf = requestAnimationFrame(tick);
+  };
+  seed(); run();
+  addEventListener('resize', () => { seed(); run(); });
+  document.addEventListener('visibilitychange', run);
+  calm.addEventListener('change', run);
 }
 // Forms with a save bar: show it once something changes; warn before leaving unsaved changes.
 document.querySelectorAll('form[data-savebar]').forEach(f => {
@@ -271,5 +318,12 @@ mod tests {
         let hidden = CSS.find(".mnav{display:none").expect("hidden by default");
         let shown = CSS.rfind(".mnav{display:block}").expect("shown on phones");
         assert!(shown > hidden, "the phone rule must come after the default or it never applies");
+    }
+
+    #[test]
+    fn motion_stops_for_reduced_motion() {
+        assert!(CSS.contains("@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}"));
+        assert!(super::JS.contains("prefers-reduced-motion: reduce"), "the starfield must honour it too");
+        assert!(super::JS.contains("document.hidden"), "the starfield must pause in a hidden tab");
     }
 }
