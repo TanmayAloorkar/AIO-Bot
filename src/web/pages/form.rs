@@ -135,6 +135,10 @@ pub fn text_channels(staff: &Staff) -> Vec<(i64, String)> {
     channels_of(staff, ChannelType::Text)
 }
 
+pub fn voice_channels(staff: &Staff) -> Vec<(i64, String)> {
+    channels_of(staff, ChannelType::Voice)
+}
+
 pub fn categories(staff: &Staff) -> Vec<(i64, String)> {
     channels_of(staff, ChannelType::Category)
 }

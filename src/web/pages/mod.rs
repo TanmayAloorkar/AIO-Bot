@@ -11,6 +11,7 @@ pub mod safety;
 pub mod members;
 pub mod community;
 pub mod roles;
+pub mod voice;
 pub mod schedule;
 pub mod staff;
 pub mod tabbed;

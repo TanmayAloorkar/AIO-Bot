@@ -6,6 +6,7 @@ use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{self, Tone};
 use crate::utility::members::commands::{self as mc, KINDS};
 use crate::utility::community::panel::{self as community, CId};
+use crate::utility::voice::panel::{self as voice, VId};
 use crate::utility::schedule::panel::{self as sched, SId};
 use crate::utility::roles::{commands as rc, logic::EmbedInput, store as rstore};
 use crate::utility::members::render::{serverinfo_embed, userinfo_embed};
@@ -57,6 +58,7 @@ pub enum UtId {
     StickyModal(i64),
     Sched(SId),
     Community(CId),
+    Voice(VId),
 }
 
 /// The lists in the Roles & responses category.
@@ -151,6 +153,7 @@ impl UtId {
             UtId::StickyModal(c) => format!("ms:{c}"),
             UtId::Sched(s) => format!("sc:{}", s.encode()),
             UtId::Community(c) => format!("cm:{}", c.encode()),
+            UtId::Voice(v) => format!("vb:{}", v.encode()),
         };
         format!("ut:{s}")
     }
@@ -177,6 +180,7 @@ impl UtId {
             Some(("ms", c)) => UtId::StickyModal(c.parse().ok()?),
             Some(("sc", t)) => UtId::Sched(SId::decode(t)?),
             Some(("cm", t)) => UtId::Community(CId::decode(t)?),
+            Some(("vb", t)) => UtId::Voice(VId::decode(t)?),
             Some(("e", t)) => UtId::Edit(which(t)?),
             Some(("x", t)) => UtId::Test(which(t)?),
             Some(_) => return None,
@@ -217,8 +221,8 @@ pub fn home() -> Views {
     let e = CreateEmbed::new()
         .colour(Tone::Panel.colour())
         .title("🧰 Utility panel")
-        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts\n**🎭 Roles & responses** — role menus, custom commands, auto respond, tags, sticky notes, embedder\n**⏰ Scheduling** — auto messages, reminders, birthdays, quiet hours, polls\n**🤝 Community** — suggestions, forms, tickets, lists, AFK");
-    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary), btn(UtId::Roles, "🎭 Roles & responses", ButtonStyle::Primary), btn(UtId::Sched(SId::Home), "⏰ Scheduling", ButtonStyle::Primary), btn(UtId::Community(CId::Home), "🤝 Community", ButtonStyle::Primary)])])
+        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts\n**🎭 Roles & responses** — role menus, custom commands, auto respond, tags, sticky notes, embedder\n**⏰ Scheduling** — auto messages, reminders, birthdays, quiet hours, polls\n**🤝 Community** — suggestions, forms, tickets, lists, AFK\n**🔊 Voice & backups** — temporary voice, voice links, server backups");
+    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary), btn(UtId::Roles, "🎭 Roles & responses", ButtonStyle::Primary), btn(UtId::Sched(SId::Home), "⏰ Scheduling", ButtonStyle::Primary), btn(UtId::Community(CId::Home), "🤝 Community", ButtonStyle::Primary), btn(UtId::Voice(VId::Home), "🔊 Voice & backups", ButtonStyle::Primary)])])
 }
 
 pub fn roles_home() -> Views {
@@ -522,6 +526,9 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     if let UtId::Community(cid) = id {
         return community::on_component(ctx, data, ci, cid).await;
     }
+    if let UtId::Voice(vid) = id {
+        return voice::on_component(ctx, data, ci, vid).await;
+    }
     // Slow actions (Discord calls) answer after a deferral.
     if matches!(id, UtId::Test(_) | UtId::CounterAdd | UtId::CounterRemove | UtId::UserPick | UtId::RPost) {
         ci.defer_ephemeral(&ctx.http).await?;
@@ -637,7 +644,8 @@ async fn fast(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
         | UtId::EmbedModal(_)
         | UtId::StickyModal(_)
         | UtId::Sched(_)
-        | UtId::Community(_) => return Ok(None),
+        | UtId::Community(_)
+        | UtId::Voice(_) => return Ok(None),
     }))
 }
 
@@ -666,6 +674,9 @@ async fn slow(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
 }
 
 async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -> Result<(), Error> {
+    if mi.data.custom_id == VId::Modal.ut() {
+        return voice::on_modal(ctx, data, mi).await;
+    }
     if let Some((cid, is_new)) = community::modal_target(&mi.data.custom_id) {
         return community::on_modal(ctx, data, mi, cid, is_new).await;
     }
@@ -759,7 +770,7 @@ mod tests {
     #[test]
     fn home_has_members() {
         let (_, rows) = home();
-        assert_eq!(ids(&rows), [UtId::Members.encode(), UtId::Roles.encode(), UtId::Sched(SId::Home).encode(), UtId::Community(CId::Home).encode()]);
+        assert_eq!(ids(&rows), [UtId::Members.encode(), UtId::Roles.encode(), UtId::Sched(SId::Home).encode(), UtId::Community(CId::Home).encode(), UtId::Voice(VId::Home).encode()]);
         let got = ids(&roles_home().1);
         for id in [UtId::RList(RKind::Menus), UtId::RList(RKind::Commands), UtId::RList(RKind::Keywords), UtId::RList(RKind::Tags), UtId::RList(RKind::Stickies), UtId::EmbedHome, UtId::Home] {
             assert!(got.contains(&id.encode()), "{got:?}");

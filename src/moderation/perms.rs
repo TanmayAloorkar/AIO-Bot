@@ -249,6 +249,14 @@ pub async fn require_manage_server(inv: &Invoker<'_>) -> Result<(), Error> {
     if ok { Ok(()) } else { Err(denied().into()) }
 }
 
+/// Server owner or Administrator (for actions that hand out arbitrary permissions, like restoring a backup).
+pub async fn require_administrator(inv: &Invoker<'_>) -> Result<(), Error> {
+    let denied = || UserError("You need Administrator for this.".into());
+    let m = require_member(inv, inv.user.id).await.map_err(|e| if e.is::<UserError>() { denied().into() } else { e })?;
+    let ok = inv.ctx.cache.guild(inv.guild_id).is_some_and(|g| g.owner_id == m.user.id || g.member_permissions(&m).administrator());
+    if ok { Ok(()) } else { Err(denied().into()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
