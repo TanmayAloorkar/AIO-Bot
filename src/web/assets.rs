@@ -138,7 +138,6 @@ table{width:100%;border-collapse:collapse}
 @media (max-width:900px){
   .shell{grid-template-columns:1fr}
   .side{display:none}
-  .mnav{display:block}
   .ov,.ed{grid-template-columns:1fr}
   .row{grid-template-columns:1fr;gap:12px}
   .kpis{grid-template-columns:1fr 1fr;gap:12px}
@@ -156,6 +155,7 @@ form.inline{display:inline}
 .mnav summary::-webkit-details-marker{display:none}
 .mnav[open] summary{border-color:var(--lav)}
 .mnav .nav{padding:12px 8px;min-height:44px;align-items:center}
+@media (max-width:900px){.mnav{display:block}}
 .notice{margin:0 0 16px;padding:10px 14px;border-radius:var(--r-s);border:1px solid var(--line-2);background:var(--panel)}
 .notice.err{border-color:var(--red);color:#fff}
 .notice.ok{border-color:var(--green)}
@@ -261,3 +261,15 @@ document.querySelectorAll('select[data-add]').forEach(sel => sel.addEventListene
   if (sel.options.length < 2) sel.remove();
 }));
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::CSS;
+
+    #[test]
+    fn phone_menu_shows_after_it_is_hidden() {
+        let hidden = CSS.find(".mnav{display:none").expect("hidden by default");
+        let shown = CSS.rfind(".mnav{display:block}").expect("shown on phones");
+        assert!(shown > hidden, "the phone rule must come after the default or it never applies");
+    }
+}
