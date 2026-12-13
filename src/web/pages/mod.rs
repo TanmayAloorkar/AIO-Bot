@@ -1,8 +1,15 @@
 //! The signed-in pages and what they share.
 pub mod access;
+pub mod automod;
+pub mod cases;
+pub mod form;
 pub mod changes;
 pub mod overview;
 pub mod permissions;
+pub mod protection;
+pub mod safety;
+pub mod staff;
+pub mod tabbed;
 
 use super::auth::Staff;
 use super::html::{esc, NavItem, Shell};

@@ -171,6 +171,36 @@ label.sw{cursor:pointer}
 label.sw input{width:20px;height:20px}
 span.f{display:block;font-size:12px;color:var(--muted);margin:0 0 6px}
 .matrix tbody th small .removed{display:inline}
+
+.in{background:var(--inset);border:1px solid var(--line);border-radius:var(--r-s);padding:7px 10px;width:100%;max-width:420px;min-height:38px;font-size:14px}
+.in:hover{border-color:rgba(174,158,255,.35)}
+select.in{cursor:pointer}
+textarea.in{max-width:none;resize:vertical}
+input.in[type=number]{width:96px}
+.in:disabled{opacity:.6;cursor:not-allowed}
+.numf{display:inline-flex;align-items:center;gap:8px;margin-right:12px}
+.fld{margin-bottom:16px}
+.fld .f{font-size:13px;font-weight:500;color:var(--text);margin-bottom:8px}
+.row p{font-size:14px}
+p.sum{margin-top:14px;padding:10px 12px;background:var(--lav-soft);border-radius:var(--r-s);font-size:13px;color:var(--text)}
+.chip{min-height:32px;font-size:13px}
+.add-pick{width:auto;max-width:220px;min-height:32px;padding:4px 10px;border-style:dashed;border-radius:999px;font-size:13px;color:var(--lav)}
+.btn{min-height:36px}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));column-gap:16px}
+.fgrid .in{max-width:none}
+.tabs{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+.tab{white-space:nowrap}
+label.rm{display:inline-flex;align-items:center;cursor:pointer}
+label.rm input{position:absolute;opacity:0;width:1px;height:1px}
+label.rm .on,tr:has(label.rm input:checked) label.rm .off{display:none}
+tr:has(label.rm input:checked) label.rm .on{display:inline}
+tr:has(label.rm input:checked) td:not(:last-child){opacity:.45;text-decoration:line-through}
+label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
+.skip{position:absolute;left:-999px;top:8px}
+.skip:focus{left:16px;z-index:9;background:var(--lav);color:#000;padding:8px 12px;border-radius:var(--r-s)}
+.rules{display:flex;flex-direction:column;gap:2px}
+.rules .cap{margin-top:12px}
+.preview{border-left:3px solid var(--lav);white-space:pre-wrap}
 "##;
 
 pub const JS: &str = r##"// Starfield (decorative).
@@ -200,4 +230,18 @@ document.querySelectorAll('form[data-savebar]').forEach(f => {
   f.querySelectorAll('[data-discard]').forEach(b => b.addEventListener('click', () => location.reload()));
   addEventListener('beforeunload', e => { if (dirty) e.preventDefault(); });
 });
+// "+ Add…" selects turn a pick into a ticked chip; without script the select's own value is sent.
+document.querySelectorAll('select[data-add]').forEach(sel => sel.addEventListener('change', () => {
+  const o = sel.selectedOptions[0];
+  if (!o || !o.value) return;
+  const chip = document.createElement('label');
+  chip.className = 'chip';
+  const box = document.createElement('input');
+  box.type = 'checkbox'; box.name = sel.dataset.add + ':' + o.value; box.value = '1'; box.checked = true;
+  chip.append(box, ' ' + o.textContent);
+  sel.before(chip);
+  o.remove();
+  sel.value = '';
+  if (sel.options.length < 2) sel.remove();
+}));
 "##;
