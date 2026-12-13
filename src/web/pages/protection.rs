@@ -133,7 +133,7 @@ impl TabbedPage for Protection {
                 let trusted = store::trusted(&state.db, gid).await?;
                 let names = Names::of(staff);
                 let mut users: Vec<(i64, String)> = names.users.into_iter().collect();
-                users.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+                users.sort_by_key(|u| u.1.to_lowercase());
                 let owner = staff.facts.is_owner;
                 View {
                     html: nuke_html(&s, &users, &pickable_roles(staff), &trusted, owner),
