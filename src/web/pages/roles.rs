@@ -47,11 +47,11 @@ pub fn emoji_label(role: &str) -> String {
     format!("Emoji for @{}", esc(role))
 }
 
-fn hidden(id: i64) -> String {
+pub fn hidden(id: i64) -> String {
     format!(r#"<input type="hidden" name="id" value="{id}">"#)
 }
 
-fn opts(items: &[(&str, &str)]) -> Vec<(String, String)> {
+pub fn opts(items: &[(&str, &str)]) -> Vec<(String, String)> {
     items.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect()
 }
 

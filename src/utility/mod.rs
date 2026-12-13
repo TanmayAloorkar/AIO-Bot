@@ -2,3 +2,4 @@
 pub mod members;
 pub mod panel;
 pub mod roles;
+pub mod schedule;

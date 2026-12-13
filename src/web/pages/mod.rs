@@ -10,6 +10,7 @@ pub mod protection;
 pub mod safety;
 pub mod members;
 pub mod roles;
+pub mod schedule;
 pub mod staff;
 pub mod tabbed;
 

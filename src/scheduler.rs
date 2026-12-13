@@ -13,6 +13,12 @@ const REASON: &str = "Tempban expired";
 /// Once a day: old ban records, closed modmail past 30 days, the change log past 180 days,
 /// AutoMod hit counts past 90 days, and expired dashboard sessions and sign-in states.
 pub async fn daily_prune(db: &sqlx::PgPool) {
+    if let Err(e) = crate::utility::schedule::store::prune_reminders(db).await {
+        tracing::warn!("scheduler: pruning reminders failed: {e}");
+    }
+    if let Err(e) = crate::utility::schedule::store::prune_polls(db).await {
+        tracing::warn!("scheduler: pruning polls failed: {e}");
+    }
     if let Err(e) = crate::protection::store::prune_bans(db, Utc::now() - chrono::Duration::days(30)).await {
         tracing::warn!("scheduler: pruning ban records failed: {e}");
     }
@@ -44,6 +50,7 @@ pub async fn run(ctx: serenity::Context, data: Data) {
             daily_prune(&data.db).await;
         }
         crate::protection::raid::tick(&ctx, &data).await;
+        crate::utility::schedule::hooks::tick(&ctx, &data).await;
         crate::staff::standby::sweep(&ctx, &data).await;
         crate::staff::status::tick(&ctx, &data).await;
         crate::utility::members::hooks::tick(&ctx, &data).await;

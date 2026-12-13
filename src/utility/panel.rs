@@ -5,6 +5,7 @@ use crate::moderation::perms::require_manage_server;
 use crate::panel::flows::{modal_values, msg, outcome_of};
 use crate::reply::{self, Tone};
 use crate::utility::members::commands::{self as mc, KINDS};
+use crate::utility::schedule::panel::{self as sched, SId};
 use crate::utility::roles::{commands as rc, logic::EmbedInput, store as rstore};
 use crate::utility::members::render::{serverinfo_embed, userinfo_embed};
 use crate::utility::members::store::{self, MemberSettings};
@@ -53,6 +54,7 @@ pub enum UtId {
     AddModal(RKind),
     EmbedModal(i64),
     StickyModal(i64),
+    Sched(SId),
 }
 
 /// The lists in the Roles & responses category.
@@ -145,6 +147,7 @@ impl UtId {
             UtId::AddModal(k) => format!("ma:{}", k.token()),
             UtId::EmbedModal(c) => format!("me:{c}"),
             UtId::StickyModal(c) => format!("ms:{c}"),
+            UtId::Sched(s) => format!("sc:{}", s.encode()),
         };
         format!("ut:{s}")
     }
@@ -169,6 +172,7 @@ impl UtId {
             Some(("ma", t)) => UtId::AddModal(RKind::from_token(t)?),
             Some(("me", c)) => UtId::EmbedModal(c.parse().ok()?),
             Some(("ms", c)) => UtId::StickyModal(c.parse().ok()?),
+            Some(("sc", t)) => UtId::Sched(SId::decode(t)?),
             Some(("e", t)) => UtId::Edit(which(t)?),
             Some(("x", t)) => UtId::Test(which(t)?),
             Some(_) => return None,
@@ -197,11 +201,11 @@ impl UtId {
 
 type Views = (CreateEmbed, Vec<CreateActionRow>);
 
-fn btn(id: UtId, label: &str, style: ButtonStyle) -> CreateButton {
+pub(crate) fn btn(id: UtId, label: &str, style: ButtonStyle) -> CreateButton {
     CreateButton::new(id.encode()).label(label).style(style)
 }
 
-fn back(to: UtId) -> CreateButton {
+pub(crate) fn back(to: UtId) -> CreateButton {
     btn(to, "← Back", ButtonStyle::Secondary)
 }
 
@@ -209,8 +213,8 @@ pub fn home() -> Views {
     let e = CreateEmbed::new()
         .colour(Tone::Panel.colour())
         .title("🧰 Utility panel")
-        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts\n**🎭 Roles & responses** — role menus, custom commands, auto respond, tags, sticky notes, embedder");
-    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary), btn(UtId::Roles, "🎭 Roles & responses", ButtonStyle::Primary)])])
+        .description("Server tools. Replies are visible only to you.\n\n**👥 Members** — user and server info, invites, welcome and goodbye, auto roles, member counts\n**🎭 Roles & responses** — role menus, custom commands, auto respond, tags, sticky notes, embedder\n**⏰ Scheduling** — auto messages, reminders, birthdays, quiet hours, polls");
+    (e, vec![CreateActionRow::Buttons(vec![btn(UtId::Members, "👥 Members", ButtonStyle::Primary), btn(UtId::Roles, "🎭 Roles & responses", ButtonStyle::Primary), btn(UtId::Sched(SId::Home), "⏰ Scheduling", ButtonStyle::Primary)])])
 }
 
 pub fn roles_home() -> Views {
@@ -357,7 +361,7 @@ pub fn apply_edit(s: &mut MemberSettings, which: Which, v: &[String]) -> Result<
     Ok(())
 }
 
-fn pick_row(id: UtId, placeholder: &str, opts: &[(String, String)]) -> Option<CreateActionRow> {
+pub(crate) fn pick_row(id: UtId, placeholder: &str, opts: &[(String, String)]) -> Option<CreateActionRow> {
     if opts.is_empty() {
         return None;
     }
@@ -365,7 +369,7 @@ fn pick_row(id: UtId, placeholder: &str, opts: &[(String, String)]) -> Option<Cr
     Some(CreateActionRow::SelectMenu(CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::String { options: o }).placeholder(placeholder)))
 }
 
-fn channel_row(id: UtId, placeholder: &str) -> CreateActionRow {
+pub(crate) fn channel_row(id: UtId, placeholder: &str) -> CreateActionRow {
     CreateActionRow::SelectMenu(
         CreateSelectMenu::new(id.encode(), CreateSelectMenuKind::Channel { channel_types: Some(vec![ChannelType::Text, ChannelType::News]), default_channels: None }).placeholder(placeholder),
     )
@@ -479,7 +483,7 @@ pub async fn handle(ctx: &serenity::Context, data: &Data, interaction: &serenity
     }
 }
 
-fn respond(in_ephemeral: bool, (e, rows): Views) -> CreateInteractionResponse {
+pub(crate) fn respond(in_ephemeral: bool, (e, rows): Views) -> CreateInteractionResponse {
     if in_ephemeral {
         CreateInteractionResponse::UpdateMessage(msg(e, rows))
     } else {
@@ -487,11 +491,11 @@ fn respond(in_ephemeral: bool, (e, rows): Views) -> CreateInteractionResponse {
     }
 }
 
-fn single(e: CreateEmbed) -> CreateInteractionResponse {
+pub(crate) fn single(e: CreateEmbed) -> CreateInteractionResponse {
     CreateInteractionResponse::Message(msg(e, vec![]).ephemeral(true))
 }
 
-fn picked(ci: &ComponentInteraction) -> Vec<String> {
+pub(crate) fn picked(ci: &ComponentInteraction) -> Vec<String> {
     match &ci.data.kind {
         ComponentInteractionDataKind::StringSelect { values } => values.clone(),
         ComponentInteractionDataKind::RoleSelect { values } => values.iter().map(|r| r.to_string()).collect(),
@@ -508,6 +512,9 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
     };
     let eph = ci.message.flags.is_some_and(|f| f.contains(MessageFlags::EPHEMERAL));
     let inv = Invoker::from_interaction(ctx, data, ci.guild_id.expect("checked in handle"), &ci.user);
+    if let UtId::Sched(sid) = id {
+        return sched::on_component(ctx, data, ci, sid).await;
+    }
     // Slow actions (Discord calls) answer after a deferral.
     if matches!(id, UtId::Test(_) | UtId::CounterAdd | UtId::CounterRemove | UtId::UserPick | UtId::RPost) {
         ci.defer_ephemeral(&ctx.http).await?;
@@ -621,7 +628,8 @@ async fn fast(inv: &Invoker<'_>, ci: &ComponentInteraction, id: UtId) -> Result<
         | UtId::RChannel(_)
         | UtId::AddModal(_)
         | UtId::EmbedModal(_)
-        | UtId::StickyModal(_) => return Ok(None),
+        | UtId::StickyModal(_)
+        | UtId::Sched(_) => return Ok(None),
     }))
 }
 
@@ -653,6 +661,9 @@ async fn on_modal(ctx: &serenity::Context, data: &Data, mi: &ModalInteraction) -
     let decoded = UtId::decode(&mi.data.custom_id);
     if let Some(id @ (UtId::AddModal(_) | UtId::EmbedModal(_) | UtId::StickyModal(_))) = decoded {
         return on_roles_modal(ctx, data, mi, id).await;
+    }
+    if let Some(UtId::Sched(sid @ SId::Modal(..))) = decoded {
+        return sched::on_modal(ctx, data, mi, sid).await;
     }
     let Some(UtId::Edit(which)) = decoded else { return Ok(()) };
     let inv = Invoker::from_interaction(ctx, data, mi.guild_id.expect("checked in handle"), &mi.user);
@@ -737,7 +748,7 @@ mod tests {
     #[test]
     fn home_has_members() {
         let (_, rows) = home();
-        assert_eq!(ids(&rows), [UtId::Members.encode(), UtId::Roles.encode()]);
+        assert_eq!(ids(&rows), [UtId::Members.encode(), UtId::Roles.encode(), UtId::Sched(SId::Home).encode()]);
         let got = ids(&roles_home().1);
         for id in [UtId::RList(RKind::Menus), UtId::RList(RKind::Commands), UtId::RList(RKind::Keywords), UtId::RList(RKind::Tags), UtId::RList(RKind::Stickies), UtId::EmbedHome, UtId::Home] {
             assert!(got.contains(&id.encode()), "{got:?}");
