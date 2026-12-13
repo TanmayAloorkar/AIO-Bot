@@ -6,6 +6,7 @@ pub mod form;
 pub mod changes;
 pub mod overview;
 pub mod permissions;
+pub mod protection;
 pub mod safety;
 pub mod tabbed;
 
