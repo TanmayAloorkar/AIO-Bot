@@ -446,7 +446,7 @@ mod tests {
         let v = serde_json::to_value(menu_message(&menu("select", "one"), &mroles(3), &names(3))).unwrap();
         assert_eq!(v["components"][0]["components"][0]["max_values"], 1);
         let v = serde_json::to_value(menu_message(&menu("reactions", "any"), &mroles(3), &names(3))).unwrap();
-        assert!(v["components"].as_array().map_or(true, |c| c.is_empty()));
+        assert!(v["components"].as_array().is_none_or(|c| c.is_empty()));
         assert_eq!(v["embeds"][0]["title"], "Pick");
     }
 

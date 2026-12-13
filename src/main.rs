@@ -144,6 +144,7 @@ async fn main() {
         | serenity::GatewayIntents::GUILD_MODERATION
         | serenity::GatewayIntents::GUILD_VOICE_STATES
         | serenity::GatewayIntents::GUILD_INVITES
+        | serenity::GatewayIntents::GUILD_MESSAGE_REACTIONS
         | serenity::GatewayIntents::GUILD_PRESENCES;
 
     let mut client = build_client(&token, pool.clone(), guild_id, intents).await;
