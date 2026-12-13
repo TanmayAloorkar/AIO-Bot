@@ -51,7 +51,7 @@ pub async fn tick(ctx: &serenity::Context, data: &Data) {
     }
 }
 
-async fn send_auto(ctx: &serenity::Context, data: &Data, a: AutoMessage) {
+pub async fn send_auto(ctx: &serenity::Context, data: &Data, a: AutoMessage) {
     let channel = ChannelId::new(a.channel_id as u64);
     if a.delete_previous {
         if let Some(m) = a.last_message_id {
@@ -83,7 +83,7 @@ async fn deliver_reminder(ctx: &serenity::Context, _data: &Data, r: Reminder) {
     }
 }
 
-async fn finish_poll(ctx: &serenity::Context, data: &Data, p: Poll) {
+pub async fn finish_poll(ctx: &serenity::Context, data: &Data, p: Poll) {
     let Some(m) = p.message_id else { return };
     let votes = store::all_votes(&data.db, p.id).await.unwrap_or_default();
     let edit = EditMessage::new().embed(logic::poll_embed(&p, &votes)).components(vec![]);
