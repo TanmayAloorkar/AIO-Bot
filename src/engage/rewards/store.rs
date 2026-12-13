@@ -389,6 +389,12 @@ pub async fn check_in(db: &PgPool, event: i64, user: i64) -> sqlx::Result<bool> 
     Ok(sqlx::query("INSERT INTO event_checkins (event_id, user_id) SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM reward_events WHERE id = $1 AND NOT ended AND ends_at > now()) ON CONFLICT DO NOTHING").bind(event).bind(user).execute(db).await?.rows_affected() > 0)
 }
 
+/// Takes a check-in back (when giving the reward failed), so the member can press again.
+pub async fn undo_check_in(db: &PgPool, event: i64, user: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM event_checkins WHERE event_id = $1 AND user_id = $2").bind(event).bind(user).execute(db).await?;
+    Ok(())
+}
+
 pub async fn checkin_count(db: &PgPool, event: i64) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM event_checkins WHERE event_id = $1").bind(event).fetch_one(db).await
 }

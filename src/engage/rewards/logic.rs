@@ -228,6 +228,17 @@ pub fn validate_event(name: &str, points: i64, xp: i64) -> Result<String, UserEr
     Ok(plain(name))
 }
 
+/// "3h 20m", "12m" or "40s" for a wait.
+pub fn wait_text(secs: i64) -> String {
+    let secs = secs.max(1);
+    match (secs / 3600, (secs % 3600) / 60) {
+        (0, 0) => format!("{secs}s"),
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h {m}m"),
+    }
+}
+
 /// The badges a member earns on their own.
 pub fn auto_badges(booster: bool, joined: Option<DateTime<Utc>>, now: DateTime<Utc>, level: i32, rank: Option<i64>) -> Vec<&'static str> {
     let mut b = vec![];
@@ -468,6 +479,11 @@ mod tests {
         assert!(validate_event("Movie", 50, 0).is_ok() && validate_event("Movie", 0, 0).is_err() && validate_event("", 5, 0).is_err() && validate_event("x", -1, 0).is_err());
         assert_eq!(validate_event("@everyone night", 5, 0).unwrap(), "@\u{200b}everyone night");
         assert!(parse_minutes(0).is_err() && parse_minutes(1441).is_err() && parse_minutes(60).is_ok());
+    }
+
+    #[test]
+    fn waits_read_naturally() {
+        assert_eq!((wait_text(0), wait_text(40), wait_text(60), wait_text(720), wait_text(3600), wait_text(12_000), wait_text(86_400)), ("1s".into(), "40s".into(), "1m".into(), "12m".into(), "1h".into(), "3h 20m".into(), "24h".into()));
     }
 
     #[test]
