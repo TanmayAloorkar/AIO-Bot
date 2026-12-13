@@ -5,6 +5,7 @@ pub mod form;
 pub mod changes;
 pub mod overview;
 pub mod permissions;
+pub mod safety;
 pub mod tabbed;
 
 use super::auth::Staff;
