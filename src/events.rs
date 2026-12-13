@@ -55,7 +55,10 @@ pub async fn event_handler(
             crate::utility::members::hooks::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await;
             audit::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await
         }
-        serenity::FullEvent::VoiceStateUpdate { old, new } => audit::on_voice(ctx, data, old.as_ref(), new).await,
+        serenity::FullEvent::VoiceStateUpdate { old, new } => {
+            crate::utility::voice::hooks::on_voice(ctx, data, old.as_ref(), new).await;
+            audit::on_voice(ctx, data, old.as_ref(), new).await
+        }
         serenity::FullEvent::GuildAuditLogEntryCreate { entry, guild_id } => {
             audit::on_entry(ctx, data, *guild_id, entry).await;
             antinuke::on_entry(ctx, data, *guild_id, entry).await
@@ -99,12 +102,14 @@ pub async fn event_handler(
             crate::utility::roles::hooks::handle(ctx, data, interaction).await;
             crate::utility::schedule::hooks::handle(ctx, data, interaction).await;
             crate::utility::community::hooks::handle(ctx, data, interaction).await;
+            crate::utility::voice::hooks::handle(ctx, data, interaction).await;
             crate::staff::handle(ctx, data, interaction).await
         }
         serenity::FullEvent::ReactionAdd { add_reaction } => crate::utility::roles::hooks::on_reaction(ctx, data, add_reaction, true).await,
         serenity::FullEvent::ReactionRemove { removed_reaction } => crate::utility::roles::hooks::on_reaction(ctx, data, removed_reaction, false).await,
         serenity::FullEvent::ChannelDelete { channel, .. } => {
             crate::utility::community::hooks::on_channel_delete(data, channel).await;
+            crate::utility::voice::hooks::on_channel_delete(data, channel).await;
             crate::staff::modmail::on_channel_delete(ctx, data, channel).await
         }
         _ => {}

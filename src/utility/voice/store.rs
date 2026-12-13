@@ -208,3 +208,11 @@ pub async fn log_restore(db: &PgPool, guild: i64, name: &str, summary: &str, by:
     record(&mut tx, guild, by, "Backups", &[("restored", name.to_string(), summary.to_string())]).await?;
     tx.commit().await
 }
+
+/// A deleted channel can't be a creator, a room or a link any more.
+pub async fn forget_channel(db: &PgPool, channel: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM temp_rooms WHERE channel_id = $1").bind(channel).execute(db).await?;
+    sqlx::query("DELETE FROM temp_creators WHERE channel_id = $1").bind(channel).execute(db).await?;
+    sqlx::query("DELETE FROM voice_links WHERE channel_id = $1").bind(channel).execute(db).await?;
+    Ok(())
+}
