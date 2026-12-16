@@ -6,7 +6,7 @@ use super::tabbed::{self, Fields, TabbedPage, View};
 use super::Names;
 use crate::invoker::Invoker;
 use crate::utility::roles::commands as rc;
-use crate::utility::roles::logic::EmbedInput;
+use crate::utility::roles::logic::{EmbedField, EmbedInput, MAX_EMBED_FIELDS};
 use crate::utility::roles::store::{self, Menu, MenuRole, Response};
 use crate::web::auth::Staff;
 use crate::web::html::{esc, NavItem};
@@ -45,6 +45,21 @@ pub fn excerpt(t: &str) -> String {
 /// The label of a role's emoji field. Role names are chosen by anyone with Manage Roles, so they are escaped.
 pub fn emoji_label(role: &str) -> String {
     format!("Emoji for @{}", esc(role))
+}
+
+/// The blank field slots of the embedder: name, value and an Inline tick for each.
+fn embed_fields() -> String {
+    (0..MAX_EMBED_FIELDS)
+        .map(|i| format!(r#"<div class="fgrid">{}{}</div>{}"#, field(&format!("f{i}n"), &format!("Field {} name", i + 1), &text(&format!("f{i}n"), &format!("f{i}n"), "")), field(&format!("f{i}v"), &format!("Field {} value", i + 1), &area(&format!("f{i}v"), &format!("f{i}v"), "", 2)), switch(&format!("f{i}i"), "Inline", "", false)))
+        .collect()
+}
+
+/// The embedder's fields from the form; a slot with neither name nor value is skipped.
+pub fn embed_fields_from(form: &Fields) -> Vec<EmbedField> {
+    (0..MAX_EMBED_FIELDS)
+        .map(|i| EmbedField { name: form.get(&format!("f{i}n")).map_or(String::new(), |v| v.trim().to_string()), value: form.get(&format!("f{i}v")).map_or(String::new(), |v| v.replace("\r\n", "\n").trim().to_string()), inline: on(form, &format!("f{i}i")) })
+        .filter(|f| !(f.name.is_empty() && f.value.is_empty()))
+        .collect()
 }
 
 pub fn hidden(id: i64) -> String {
@@ -112,7 +127,7 @@ impl TabbedPage for RolesPage {
                     + &field("mx", "Message", &area("mx", "mx", &m.text, 3))
                     + &group("mr", "Roles (only roles below the bot are listed)", &picker("mr", &assignable_roles(staff), &ids, "@"))
                     + &emoji
-                    + &field("emnew", "Emoji for the role you are adding (reaction menus)", &text("emnew", "em:new", ""))
+                    + &field("emnew", "Emoji for the role you are adding (needed for reactions, optional on buttons and selects)", &text("emnew", "em:new", ""))
                     + &switch("post", "Post or update the message after saving", "Reaction menus get their reactions too.", false);
                 View {
                     html: row("Role menus", "Messages members use to get roles. Pressing a button again removes the role.", Some(&format!("{} of 20 menus.", menus.len())), &list)
@@ -187,19 +202,40 @@ impl TabbedPage for RolesPage {
             _ => View {
                 html: row(
                     "Message embedder",
-                    "Posts an embed in a channel. Fill the message link instead to edit an embed the bot posted. Leave everything empty to send nothing.",
+                    "Posts an embed in a channel. Fill the message link instead to edit an embed the bot posted. Leave everything empty to send nothing. Pings never fire from an embed.",
                     None,
                     &(field("ec", "Channel (to post)", &channel_select("ec", "ec", &chans, None, "#"))
-                        + &field("el", "Message link (to edit)", &text("el", "el", ""))
+                        + &field("el", "Message link (to edit)", &text("el", "el", ""))),
+                ) + &row(
+                    "Message and body",
+                    "Optional text above the embed, then the embed's own title and description.",
+                    None,
+                    &(field("cn", "Text above the embed", &area("cn", "cn", "", 2))
                         + &field("et", "Title", &text("et", "et", ""))
+                        + &field("etu", "Title link (makes the title clickable)", &text("etu", "etu", ""))
                         + &field("ed", "Description", &area("ed", "ed", "", 5))
                         + &field("eo", "Colour, like #baa3ff", &text("eo", "eo", ""))
-                        + &field("ei", "Image link", &text("ei", "ei", ""))
-                        + &field("eh", "Small image link", &text("eh", "eh", ""))
-                        + &field("ef", "Footer", &text("ef", "ef", ""))
-                        + &field("ea", "Author line", &text("ea", "ea", ""))
-                        + &field("eb", "Link button label", &text("eb", "eb", ""))
-                        + &field("eu", "Link button URL", &text("eu", "eu", ""))),
+                        + &switch("ets", "Show the time it was posted", "", false)),
+                ) + &row(
+                    "Images",
+                    "Links to pictures. The large image sits under the text, the small one in the corner.",
+                    None,
+                    &(field("ei", "Large image link", &text("ei", "ei", "")) + &field("eh", "Small image link", &text("eh", "eh", ""))),
+                ) + &row(
+                    "Author and footer",
+                    "A line above the title and a line at the bottom, each with an optional icon. Author also takes a link.",
+                    None,
+                    &(field("ea", "Author name", &text("ea", "ea", ""))
+                        + &field("eai", "Author icon link", &text("eai", "eai", ""))
+                        + &field("eau", "Author link", &text("eau", "eau", ""))
+                        + &field("ef", "Footer text", &text("ef", "ef", ""))
+                        + &field("efi", "Footer icon link", &text("efi", "efi", ""))),
+                ) + &row("Fields", "Up to five name and value pairs shown in a grid. Tick Inline to put fields side by side. A field needs both a name and a value.", None, &embed_fields())
+                + &row(
+                    "Link button",
+                    "One button under the message that opens a link.",
+                    None,
+                    &(field("eb", "Button label", &text("eb", "eb", "")) + &field("eu", "Button link", &text("eu", "eu", ""))),
                 ),
                 shown: String::new(),
                 editable: true,
@@ -320,7 +356,7 @@ impl TabbedPage for RolesPage {
                 done.push(format!("Sticky note set: <#{ch}>"));
             }
             _ => {
-                let input = EmbedInput { title: get("et"), description: form.get("ed").map(|t| t.replace("\r\n", "\n").trim().to_string()).unwrap_or_default(), colour: get("eo"), image: get("ei"), thumbnail: get("eh"), footer: get("ef"), author: get("ea"), button_label: get("eb"), button_url: get("eu") };
+                let input = EmbedInput { title: get("et"), description: form.get("ed").map(|t| t.replace("\r\n", "\n").trim().to_string()).unwrap_or_default(), colour: get("eo"), image: get("ei"), thumbnail: get("eh"), footer: get("ef"), author: get("ea"), button_label: get("eb"), button_url: get("eu"), content: form.get("cn").map(|t| t.replace("\r\n", "\n").trim().to_string()).unwrap_or_default(), title_url: get("etu"), author_icon: get("eai"), author_url: get("eau"), footer_icon: get("efi"), timestamp: on(form, "ets"), fields: embed_fields_from(form) };
                 let link = get("el");
                 let empty = input.title.is_empty() && input.description.is_empty() && link.is_empty();
                 if empty {

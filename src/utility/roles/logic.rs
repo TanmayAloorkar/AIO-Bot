@@ -293,16 +293,41 @@ pub struct EmbedInput {
     pub author: String,
     pub button_label: String,
     pub button_url: String,
+    /// Plain text above the embed.
+    pub content: String,
+    /// Makes the title a link.
+    pub title_url: String,
+    pub author_icon: String,
+    pub author_url: String,
+    pub footer_icon: String,
+    /// Shows the time it was posted in the footer.
+    pub timestamp: bool,
+    pub fields: Vec<EmbedField>,
+}
+
+pub const MAX_EMBED_FIELDS: usize = 5;
+
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct EmbedField {
+    pub name: String,
+    pub value: String,
+    pub inline: bool,
 }
 
 pub fn validate_embed(i: &EmbedInput) -> Result<(), UserError> {
     if i.title.trim().is_empty() && i.description.trim().is_empty() {
         return bad("An embed needs a title or a description.");
     }
-    if len(&i.title) > 256 || len(&i.description) > 4096 || len(&i.footer) > 2048 || len(&i.author) > 256 {
-        return bad("Too long: title 256, description 4,096, footer 2,048, author 256.");
+    if len(&i.title) > 256 || len(&i.description) > 4096 || len(&i.footer) > 2048 || len(&i.author) > 256 || len(&i.content) > 2000 {
+        return bad("Too long: message 2,000, title 256, description 4,096, footer 2,048, author 256.");
     }
-    for u in [&i.image, &i.thumbnail, &i.button_url] {
+    if i.fields.len() > MAX_EMBED_FIELDS || i.fields.iter().any(|f| f.name.trim().is_empty() || f.value.trim().is_empty() || len(&f.name) > 256 || len(&f.value) > 1024) {
+        return bad("Each field needs a name (up to 256 characters) and a value (up to 1,024). At most 5 fields.");
+    }
+    if !i.author_icon.is_empty() && i.author.is_empty() || !i.footer_icon.is_empty() && i.footer.is_empty() || !i.author_url.is_empty() && i.author.is_empty() || !i.title_url.is_empty() && i.title.is_empty() {
+        return bad("An icon or link for the author, footer or title needs that part's text too.");
+    }
+    for u in [&i.image, &i.thumbnail, &i.button_url, &i.title_url, &i.author_icon, &i.author_url, &i.footer_icon] {
         if !u.is_empty() && (!web_url(u) || len(u) > 400) {
             return bad("Links must start with https:// and be at most 400 characters.");
         }
@@ -321,6 +346,9 @@ fn build_embed(i: &EmbedInput) -> CreateEmbed {
     let mut e = CreateEmbed::new().colour(colour);
     if !i.title.is_empty() {
         e = e.title(&i.title);
+        if !i.title_url.is_empty() {
+            e = e.url(&i.title_url);
+        }
     }
     if !i.description.is_empty() {
         e = e.description(&i.description);
@@ -332,10 +360,27 @@ fn build_embed(i: &EmbedInput) -> CreateEmbed {
         e = e.thumbnail(&i.thumbnail);
     }
     if !i.footer.is_empty() {
-        e = e.footer(CreateEmbedFooter::new(&i.footer));
+        let mut f = CreateEmbedFooter::new(&i.footer);
+        if !i.footer_icon.is_empty() {
+            f = f.icon_url(&i.footer_icon);
+        }
+        e = e.footer(f);
     }
     if !i.author.is_empty() {
-        e = e.author(CreateEmbedAuthor::new(&i.author));
+        let mut a = CreateEmbedAuthor::new(&i.author);
+        if !i.author_icon.is_empty() {
+            a = a.icon_url(&i.author_icon);
+        }
+        if !i.author_url.is_empty() {
+            a = a.url(&i.author_url);
+        }
+        e = e.author(a);
+    }
+    for f in &i.fields {
+        e = e.field(&f.name, &f.value, f.inline);
+    }
+    if i.timestamp {
+        e = e.timestamp(poise::serenity_prelude::Timestamp::now());
     }
     e
 }
@@ -346,7 +391,10 @@ fn button_row(i: &EmbedInput) -> Vec<CreateActionRow> {
 
 pub fn embed_message(i: &EmbedInput) -> Result<CreateMessage, UserError> {
     validate_embed(i)?;
-    let m = CreateMessage::new().embed(build_embed(i)).allowed_mentions(CreateAllowedMentions::new());
+    let mut m = CreateMessage::new().embed(build_embed(i)).allowed_mentions(CreateAllowedMentions::new());
+    if !i.content.is_empty() {
+        m = m.content(&i.content);
+    }
     let rows = button_row(i);
     Ok(if rows.is_empty() { m } else { m.components(rows) })
 }
@@ -354,7 +402,10 @@ pub fn embed_message(i: &EmbedInput) -> Result<CreateMessage, UserError> {
 pub fn embed_edit(i: &EmbedInput) -> Result<EditMessage, UserError> {
     validate_embed(i)?;
     // Without a button the message's components stay as they are (a menu keeps its buttons).
-    let e = EditMessage::new().embed(build_embed(i));
+    let mut e = EditMessage::new().embed(build_embed(i));
+    if !i.content.is_empty() {
+        e = e.content(&i.content);
+    }
     let rows = button_row(i);
     Ok(if rows.is_empty() { e } else { e.components(rows) })
 }
@@ -520,6 +571,22 @@ mod tests {
         assert!(serde_json::to_value(embed_edit(&plain).unwrap()).unwrap().get("components").is_none_or(|c| c.is_null()));
         let with = EmbedInput { title: "T".into(), button_label: "Go".into(), button_url: "https://x.y".into(), ..Default::default() };
         assert!(serde_json::to_value(embed_edit(&with).unwrap()).unwrap()["components"].is_array());
+    }
+
+    #[test]
+    fn embed_extras_are_checked_and_built() {
+        let base = EmbedInput { title: "T".into(), ..Default::default() };
+        let f = |n: &str, v: &str| EmbedField { name: n.into(), value: v.into(), inline: true };
+        assert!(validate_embed(&EmbedInput { fields: vec![f("a", "b")], ..base.clone() }).is_ok());
+        assert!(validate_embed(&EmbedInput { fields: vec![f("a", "")], ..base.clone() }).is_err(), "a field needs a value");
+        assert!(validate_embed(&EmbedInput { fields: (0..6).map(|_| f("a", "b")).collect(), ..base.clone() }).is_err(), "at most 5");
+        assert!(validate_embed(&EmbedInput { author_icon: "https://x.test/a.png".into(), ..base.clone() }).is_err(), "icon needs author text");
+        assert!(validate_embed(&EmbedInput { content: "x".repeat(2001), ..base.clone() }).is_err());
+        let full = EmbedInput { content: "hi".into(), title_url: "https://x.test".into(), footer: "F".into(), footer_icon: "https://x.test/f.png".into(), timestamp: true, fields: vec![f("a", "b")], ..base };
+        let v = serde_json::to_value(embed_message(&full).unwrap()).unwrap();
+        assert_eq!(v["content"], "hi");
+        let e = &v["embeds"][0];
+        assert!(e["url"] == "https://x.test" && e["fields"][0]["inline"] == true && e["timestamp"].is_string() && e["footer"]["icon_url"] == "https://x.test/f.png", "{e}");
     }
 
     #[test]

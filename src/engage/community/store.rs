@@ -1,4 +1,4 @@
-//! Engagement data: settings, questions, introductions, starboard posts and mail subscribers.
+//! Engagement data: settings, questions, introductions, starboard posts and the mail ping roles.
 
 use crate::changes::{channels, diff, record, roles, Audited, ChangeBy};
 use sqlx::PgPool;
@@ -32,12 +32,13 @@ pub struct EngageSettings {
     pub star_emoji: String,
     pub mail_enabled: bool,
     pub mail_channel: Option<i64>,
+    pub mail_roles: Vec<i64>,
     pub boost_enabled: bool,
     pub boost_channel: Option<i64>,
     pub boost_text: String,
 }
 
-const COLS: &str = "guild_id, announce_channels, qotd_enabled, qotd_channel, qotd_hour, qotd_role, qotd_thread, qotw_enabled, qotw_channel, qotw_day, qotw_hour, qotw_role, qotw_thread, intro_enabled, intro_channel, intro_prompts, intro_role, star_enabled, star_channel, star_threshold, star_emoji, mail_enabled, mail_channel, boost_enabled, boost_channel, boost_text";
+const COLS: &str = "guild_id, announce_channels, qotd_enabled, qotd_channel, qotd_hour, qotd_role, qotd_thread, qotw_enabled, qotw_channel, qotw_day, qotw_hour, qotw_role, qotw_thread, intro_enabled, intro_channel, intro_prompts, intro_role, star_enabled, star_channel, star_threshold, star_emoji, mail_enabled, mail_channel, mail_roles, boost_enabled, boost_channel, boost_text";
 
 impl Audited for EngageSettings {
     const AREA: &'static str = AREA;
@@ -67,6 +68,7 @@ impl Audited for EngageSettings {
             ("star_emoji", self.star_emoji.clone()),
             ("mail_enabled", self.mail_enabled.to_string()),
             ("mail_channel", ch(self.mail_channel)),
+            ("mail_roles", roles(&self.mail_roles)),
             ("boost_enabled", self.boost_enabled.to_string()),
             ("boost_channel", ch(self.boost_channel)),
             ("boost_text", self.boost_text.clone()),
@@ -85,7 +87,7 @@ pub async fn save_settings(db: &PgPool, s: &EngageSettings, by: &ChangeBy) -> sq
     let old: EngageSettings = sqlx::query_as(&format!("SELECT {COLS} FROM engage_settings WHERE guild_id = $1 FOR UPDATE")).bind(s.guild_id).fetch_one(&mut *tx).await?;
     sqlx::query(
         "UPDATE engage_settings SET announce_channels=$2, qotd_enabled=$3, qotd_channel=$4, qotd_hour=$5, qotd_role=$6, qotd_thread=$7, qotw_enabled=$8, qotw_channel=$9, qotw_day=$10, qotw_hour=$11, qotw_role=$12, qotw_thread=$13, \
-         intro_enabled=$14, intro_channel=$15, intro_prompts=$16, intro_role=$17, star_enabled=$18, star_channel=$19, star_threshold=$20, star_emoji=$21, mail_enabled=$22, mail_channel=$23, boost_enabled=$24, boost_channel=$25, boost_text=$26 WHERE guild_id=$1",
+         intro_enabled=$14, intro_channel=$15, intro_prompts=$16, intro_role=$17, star_enabled=$18, star_channel=$19, star_threshold=$20, star_emoji=$21, mail_enabled=$22, mail_channel=$23, mail_roles=$24, boost_enabled=$25, boost_channel=$26, boost_text=$27 WHERE guild_id=$1",
     )
     .bind(s.guild_id)
     .bind(&s.announce_channels)
@@ -110,6 +112,7 @@ pub async fn save_settings(db: &PgPool, s: &EngageSettings, by: &ChangeBy) -> sq
     .bind(&s.star_emoji)
     .bind(s.mail_enabled)
     .bind(s.mail_channel)
+    .bind(&s.mail_roles)
     .bind(s.boost_enabled)
     .bind(s.boost_channel)
     .bind(&s.boost_text)
@@ -258,37 +261,4 @@ pub async fn set_star_message(db: &PgPool, source: i64, star_message: Option<i64
 pub async fn delete_star(db: &PgPool, source: i64) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM star_posts WHERE source_message_id = $1").bind(source).execute(db).await?;
     Ok(())
-}
-
-// ---- Mail list ----
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Subscribed {
-    Added,
-    Already,
-    Full,
-}
-
-pub async fn subscribe(db: &PgPool, guild: i64, user: i64, max: i64) -> sqlx::Result<Subscribed> {
-    let mut tx = db.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("mail:{guild}")).execute(&mut *tx).await?;
-    let has: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM mail_subs WHERE guild_id = $1 AND user_id = $2)").bind(guild).bind(user).fetch_one(&mut *tx).await?;
-    if has {
-        return Ok(Subscribed::Already);
-    }
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mail_subs WHERE guild_id = $1").bind(guild).fetch_one(&mut *tx).await?;
-    if n >= max {
-        return Ok(Subscribed::Full);
-    }
-    sqlx::query("INSERT INTO mail_subs (guild_id, user_id) VALUES ($1,$2)").bind(guild).bind(user).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(Subscribed::Added)
-}
-
-pub async fn unsubscribe(db: &PgPool, guild: i64, user: i64) -> sqlx::Result<bool> {
-    Ok(sqlx::query("DELETE FROM mail_subs WHERE guild_id = $1 AND user_id = $2").bind(guild).bind(user).execute(db).await?.rows_affected() > 0)
-}
-
-pub async fn subscribers(db: &PgPool, guild: i64) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT user_id FROM mail_subs WHERE guild_id = $1 ORDER BY user_id").bind(guild).fetch_all(db).await
 }

@@ -279,7 +279,7 @@ pub async fn end(ctx: &serenity::Context, data: &Data, guild_id: GuildId, actor:
 }
 
 /// Manage Channels as a Discord permission (owner and Administrators pass); a mod role alone is not enough.
-/// Sub-staff never act on raw permissions, so lockdown is refused to them whatever they hold.
+/// Helpers never act on raw permissions, so lockdown is refused to them whatever they hold.
 fn manage_channels_ok(f: &MemberFacts, gs: &settings::GuildSettings, ss: &StaffSettings) -> bool {
     !is_substaff_only(f, gs, ss)
         && (f.is_owner || f.permissions.contains(Permissions::ADMINISTRATOR) || f.permissions.contains(Permissions::MANAGE_CHANNELS))

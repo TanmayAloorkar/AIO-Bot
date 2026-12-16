@@ -111,7 +111,7 @@ mod tests {
         let config = cmds.iter().find(|c| c.name == "config").expect("config");
         let staff = config.subcommands.iter().find(|g| g.name == "staff").expect("config staff");
         let names: Vec<&str> = staff.subcommands.iter().map(|s| &*s.name).collect();
-        for want in ["modmail-channel", "ticket-category", "staff-channel", "modmail-roles-add", "modmail-roles-remove", "modmail-roles-clear", "substaff-roles-add", "substaff-roles-remove", "substaff-roles-clear", "standby-role", "standby-commands", "standby-max", "appeal-cooldown", "modmail-on", "modmail-off", "appeals-on", "appeals-off", "view"] {
+        for want in ["modmail-channel", "ticket-category", "staff-channel", "modmail-roles-add", "modmail-roles-remove", "modmail-roles-clear", "helper-roles-add", "helper-roles-remove", "helper-roles-clear", "standby-role", "standby-commands", "standby-max", "appeal-cooldown", "modmail-on", "modmail-off", "appeals-on", "appeals-off", "view"] {
             assert!(names.contains(&want), "{want} missing from {names:?}");
         }
         assert!(staff.subcommands.len() <= 25);

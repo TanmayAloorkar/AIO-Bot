@@ -62,6 +62,7 @@ pub async fn join_vars(ctx: &serenity::Context, data: &Data, guild: GuildId, use
         count: member_count(ctx, guild),
         inviter: inviter_name(ctx, data, guild, user.id.get()).await,
         age: ago(*user.id.created_at(), chrono::Utc::now()),
+        avatar: user.face(),
     }
 }
 
@@ -104,7 +105,7 @@ pub async fn on_join(ctx: &serenity::Context, data: &Data, member: &Member) {
 
 pub async fn send_goodbye(ctx: &serenity::Context, data: &Data, s: &MemberSettings, guild: GuildId, user: &User, name: &str) -> Result<(), String> {
     let Some(ch) = s.goodbye_channel else { return Err("No goodbye channel is set.".into()) };
-    let v = Vars { user: name.to_string(), mention: name.to_string(), server: guild_name(ctx, guild), count: member_count(ctx, guild), inviter: inviter_name(ctx, data, guild, user.id.get()).await, age: ago(*user.id.created_at(), chrono::Utc::now()) };
+    let v = Vars { user: name.to_string(), mention: name.to_string(), server: guild_name(ctx, guild), count: member_count(ctx, guild), inviter: inviter_name(ctx, data, guild, user.id.get()).await, age: ago(*user.id.created_at(), chrono::Utc::now()), avatar: String::new() };
     ChannelId::new(ch as u64).send_message(&ctx.http, goodbye_message(s, &v)).await.map(|_| ()).map_err(|e| format!("Couldn't post in <#{ch}>: {e}"))
 }
 
@@ -174,7 +175,7 @@ pub(crate) mod tests_support {
     pub fn settings() -> MemberSettings {
         MemberSettings {
             guild_id: 1, welcome_enabled: false, welcome_channel: None, welcome_embed: true, welcome_title: String::new(), welcome_text: "x".into(), welcome_colour: 0,
-            welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false, goodbye_enabled: false,
+            welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false, welcome_thumbnail: false, welcome_footer: String::new(), goodbye_enabled: false,
             goodbye_channel: None, goodbye_embed: false, goodbye_text: "x".into(), autoroles_humans: vec![1], autoroles_bots: vec![2],
         }
     }

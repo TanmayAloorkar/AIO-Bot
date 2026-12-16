@@ -39,7 +39,7 @@ pub fn render_matrix(m: &Matrix) -> String {
         head.push_str(&format!("<th>{}</th>", esc(&m.names.role(*r))));
     }
     for r in m.substaff {
-        head.push_str(&format!(r#"<th>{} <span class="cap" style="font-size:9px">sub-staff</span></th>"#, esc(&m.names.role(*r))));
+        head.push_str(&format!(r#"<th>{} <span class="cap" style="font-size:9px">helper</span></th>"#, esc(&m.names.role(*r))));
     }
     let disabled = if m.editable { "" } else { " disabled" };
     let mut rows = String::new();
@@ -64,7 +64,7 @@ pub fn render_matrix(m: &Matrix) -> String {
         }
         for _ in m.substaff {
             let ok = k.standby().is_some_and(|c| m.standby_cmds.iter().any(|t| t == c.token()));
-            let (mark, why) = if ok { ("✓", "Allowed while on Standby (set in /config staff)") } else { ("–", "Sub-staff can't run this, even on Standby") };
+            let (mark, why) = if ok { ("✓", "Allowed while on Standby (set in /config staff)") } else { ("–", "Helpers can't run this, even on Standby") };
             cells.push_str(&format!(r#"<td><span class="cb lock" title="{why}">{mark}</span></td>"#));
         }
         rows.push_str(&format!("<tr><th>{}<small>{small}</small></th>{cells}</tr>", esc(k.label())));
@@ -157,7 +157,7 @@ async fn render_page(staff: &Staff, state: &WebState, saved: Option<&str>, err: 
     let picker = role_picker("mr:", &pickable_roles(staff), &s.mod_roles, true);
     let dm = if s.dm_show_moderator { " checked" } else { "" };
     Ok(format!(
-        r#"{head}{}<form method="post" action="/permissions" data-savebar>{}<div class="card"><div class="row"><div><h3>Mod roles</h3><p>These roles count as moderators everywhere: panel, slash commands, health check. Add a role here to give it columns in the table below.</p></div><div><span class="f">Roles</span>{picker}</div></div><div class="row"><div><h3>Per-command access</h3><p>Tick a mod role to let it run that command. A command with every box ticked works as before. Sub-staff only get commands while on Standby.</p></div>{matrix}</div><div class="row"><div><h3>DM messages</h3><p>Saved with the rest of this page.</p></div><div><label class="sw"><span><span>Show the moderator's name in DMs</span><br><span class="sub" style="font-size:12px">Off: DMs say "a moderator".</span></span><input type="checkbox" name="dm_show" value="1"{dm}></label></div></div></div>{}</form>"#,
+        r#"{head}{}<form method="post" action="/permissions" data-savebar>{}<div class="card"><div class="row"><div><h3>Mod roles</h3><p>These roles count as moderators everywhere: panel, slash commands, health check. Add a role here to give it columns in the table below.</p></div><div><span class="f">Roles</span>{picker}</div></div><div class="row"><div><h3>Per-command access</h3><p>Tick a mod role to let it run that command. A command with every box ticked works as before. Helpers only get commands while on Standby.</p></div>{matrix}</div><div class="row"><div><h3>DM messages</h3><p>Saved with the rest of this page.</p></div><div><label class="sw"><span><span>Show the moderator's name in DMs</span><br><span class="sub" style="font-size:12px">Off: DMs say "a moderator".</span></span><input type="checkbox" name="dm_show" value="1"{dm}></label></div></div></div>{}</form>"#,
         notice(saved, err),
         form_meta(&staff.session.csrf, &[("v_guild", v_guild), ("v_over", v_over)]),
         savebar("commands & permissions")

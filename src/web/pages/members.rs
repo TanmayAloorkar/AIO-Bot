@@ -28,12 +28,25 @@ pub fn preview(s: &MemberSettings, v: &Vars, goodbye: bool) -> String {
             _ => String::new(),
         };
         let mention = if goodbye { String::new() } else { format!(r#"<div class="dt">{}</div>"#, esc(&v.mention)) };
-        format!(r#"{mention}<div class="emb" style="border-left-color:#{colour:06x}">{t}<div class="ed">{}</div>{foot}</div>"#, body(text))
+        let thumb = if !goodbye && s.welcome_thumbnail && !v.avatar.is_empty() { format!(r#"<img class="ethumb" src="{}" alt="">"#, esc(&v.avatar)) } else { String::new() };
+        let image = if !goodbye && !s.welcome_image.is_empty() { image_box(&s.welcome_image) } else { String::new() };
+        let foot = if !goodbye && !s.welcome_footer.trim().is_empty() { format!(r#"<div class="efo">{}</div>"#, body(&s.welcome_footer)) } else { foot };
+        format!(r#"{mention}<div class="emb" style="border-left-color:#{colour:06x}">{thumb}{t}<div class="ed">{}</div>{image}{foot}</div>"#, body(text))
     } else {
         format!(r#"<div class="dt">{}</div>"#, body(text))
     };
     let button = if !goodbye && !s.welcome_button_label.is_empty() { format!(r#"<div class="btns"><span class="db">{} ↗</span></div>"#, esc(&s.welcome_button_label)) } else { String::new() };
     format!(r#"<div class="dc" aria-label="Preview"><div class="msg"><div class="bot" aria-hidden="true">E</div><div><div class="who">Ellyith <span class="tag">APP</span></div>{content}{button}</div></div></div>"#)
+}
+
+/// The embed image in the preview. The page may only load Discord's own image host, so any other link shows as a labelled box.
+fn image_box(url: &str) -> String {
+    if url.starts_with("https://cdn.discordapp.com/") {
+        format!(r#"<img class="eimg" src="{}" alt="Embed image">"#, esc(url))
+    } else {
+        let host = url.split('/').nth(2).unwrap_or("link");
+        format!(r#"<div class="eimg ph">Image from {}</div>"#, esc(host))
+    }
 }
 
 fn vars(staff: &Staff, server: &str, count: u64) -> Vars {
@@ -44,6 +57,7 @@ fn vars(staff: &Staff, server: &str, count: u64) -> Vars {
         count,
         inviter: None,
         age: ago(*staff.member.user.id.created_at(), chrono::Utc::now()),
+        avatar: staff.member.user.face(),
     }
 }
 
@@ -69,7 +83,7 @@ impl TabbedPage for Members {
         let chans = text_channels(staff);
         let (server, count) = count_of(staff);
         let v = vars(staff, &server, count);
-        let vars_help = "Variables: {user} {mention} {server} {count} {inviter} {age}.";
+        let vars_help = "Variables: {user} {mention} {server} {count} {inviter} {age}. Embed style gives a title, colour, large image, avatar and footer, like a welcome card.";
         Ok(match tab {
             "welcome" => View {
                 html: row(
@@ -82,12 +96,14 @@ impl TabbedPage for Members {
                         + &field("ti", "Title (embed only)", &text("ti", "ti", &s.welcome_title))
                         + &field("tx", "Message", &area("tx", "tx", &s.welcome_text, 4))
                         + &field("co", "Colour (embed only)", &text("co", "co", &format!("#{:06x}", s.welcome_colour)))
-                        + &field("im", "Image link (optional)", &text("im", "im", &s.welcome_image))
+                        + &field("im", "Large image link (optional, shown under the text)", &text("im", "im", &s.welcome_image))
+                        + &switch("th", "Show the member's avatar", "A small picture in the corner of the embed.", s.welcome_thumbnail)
+                        + &field("fo", "Footer (optional)", &text("fo", "fo", &s.welcome_footer))
                         + &field("bl", "Button label (optional)", &text("bl", "bl", &s.welcome_button_label))
                         + &field("bu", "Button link", &text("bu", "bu", &s.welcome_button_url))
                         + &switch("dm", "Also DM the member", "Same message, sent privately.", s.welcome_dm)),
                 ) + &row("Preview", "Saved settings, with your name and today's member count. Send a real test with /welcome test.", None, &preview(&s, &v, false)),
-                shown: format!("{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}", s.welcome_enabled, s.welcome_channel, s.welcome_embed, s.welcome_title, s.welcome_text, s.welcome_colour, s.welcome_image, s.welcome_button_label, s.welcome_button_url, s.welcome_dm),
+                shown: format!("{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", s.welcome_enabled, s.welcome_channel, s.welcome_embed, s.welcome_title, s.welcome_text, s.welcome_colour, s.welcome_image, s.welcome_button_label, s.welcome_button_url, s.welcome_dm, s.welcome_thumbnail, s.welcome_footer),
                 editable: true,
             },
             "goodbye" => View {
@@ -181,6 +197,8 @@ impl TabbedPage for Members {
                 s.welcome_button_label = get("bl").trim().to_string();
                 s.welcome_button_url = get("bu").trim().to_string();
                 s.welcome_dm = form.contains_key("dm");
+                s.welcome_thumbnail = form.contains_key("th");
+                s.welcome_footer = get("fo").trim().to_string();
             }
             "goodbye" => {
                 s.goodbye_enabled = form.contains_key("on");
@@ -244,7 +262,7 @@ mod tests {
         s.welcome_text = "line1\n{mention} #{count}".into();
         s.welcome_button_label = "Rules".into();
         s.welcome_colour = 0x112233;
-        let v = Vars { user: "<img src=x>".into(), mention: "@N".into(), server: "S".into(), count: 1235, inviter: Some("Kai".into()), age: "1 day".into() };
+        let v = Vars { user: "<img src=x>".into(), mention: "@N".into(), server: "S".into(), count: 1235, inviter: Some("Kai".into()), age: "1 day".into(), avatar: String::new() };
         let h = preview(&s, &v, false);
         assert!(!h.contains("<img") && !h.contains("<b>"), "{h}");
         assert!(h.contains("&lt;img src=x&gt;") && h.contains("line1<br>@N #1,235") && h.contains("#112233") && h.contains("Invited by Kai") && h.contains("Rules"), "{h}");

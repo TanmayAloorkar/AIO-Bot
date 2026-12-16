@@ -45,7 +45,6 @@ pub enum X {
     Daily,
     Weekly,
     IntroButton,
-    MailPanel,
 }
 
 /// A rewards feature page.
@@ -120,6 +119,10 @@ pub enum PId {
     AnnDel,
     /// Starts an announcement in the first designated channel.
     AnnNew,
+    /// The role pick that adds a mail ping role.
+    MailRole,
+    /// Removes a mail ping role.
+    MailRoleDel,
     Post(X),
     /// Opens the "add a question" pop-up (true = weekly).
     AddQ(bool),
@@ -164,7 +167,7 @@ fn f_from(t: &str) -> Option<Feature> {
 
 const TS: [(T, &str); 6] = [(T::Daily, "d"), (T::Weekly, "w"), (T::Intros, "i"), (T::Star, "s"), (T::Mail, "m"), (T::Boost, "b")];
 const PS: [(P, &str); 7] = [(P::Announce, "a"), (P::Daily, "d"), (P::Weekly, "w"), (P::Intros, "i"), (P::Star, "s"), (P::Mail, "m"), (P::Boost, "b")];
-const XS: [(X, &str); 4] = [(X::Daily, "d"), (X::Weekly, "w"), (X::IntroButton, "i"), (X::MailPanel, "m")];
+const XS: [(X, &str); 3] = [(X::Daily, "d"), (X::Weekly, "w"), (X::IntroButton, "i")];
 const MS: [(M, &str); 6] = [(M::Daily, "d"), (M::Weekly, "w"), (M::Boost, "b"), (M::Milestone, "l"), (M::Event, "e"), (M::Giveaway, "g")];
 const RFS: [(RF, &str); 6] = [(RF::Levels, "l"), (RF::Points, "p"), (RF::Rep, "r"), (RF::Badges, "b"), (RF::Events, "e"), (RF::Spotlight, "s")];
 const RTS: [(RT, &str); 5] = [(RT::Xp, "x"), (RT::Announce, "a"), (RT::Replace, "r"), (RT::Rep, "p"), (RT::Spot, "s")];
@@ -204,6 +207,8 @@ impl PId {
             PId::Pick(p) => format!("p:{}", tok(&PS, p)),
             PId::AnnDel => "ad".to_string(),
             PId::AnnNew => "an".to_string(),
+            PId::MailRole => "mr".to_string(),
+            PId::MailRoleDel => "md".to_string(),
             PId::Post(x) => format!("x:{}", tok(&XS, x)),
             PId::AddQ(w) => format!("q:{}", if w { "w" } else { "d" }),
             PId::EditBoost => "eb".to_string(),
@@ -229,6 +234,8 @@ impl PId {
             "sn" => return Some(PId::SpotNow),
             "ad" => return Some(PId::AnnDel),
             "an" => return Some(PId::AnnNew),
+            "mr" => return Some(PId::MailRole),
+            "md" => return Some(PId::MailRoleDel),
             "eb" => return Some(PId::EditBoost),
             _ => {}
         }
@@ -292,7 +299,7 @@ fn community() -> Views {
         .colour(Tone::Panel.colour())
         .title("Community interaction")
         .description("Pick a feature. Settings are for staff (Manage Server); members use the slash commands and buttons.")
-        .field("For members", "`/introduce`, `/mail subscribe`", false);
+        .field("For members", "`/introduce`", false);
     let s = ButtonStyle::Secondary;
     (
         e,
@@ -416,8 +423,11 @@ async fn feature_view(inv: &Invoker<'_>, f: Feature) -> Result<Views, Error> {
             rows.push(channel_pick(PId::Pick(P::Star), "Starboard channel…"));
         }
         Feature::Mail => {
-            rows.push(CreateActionRow::Buttons(vec![btn(PId::Tog(T::Mail), &label(s.mail_enabled, "Mail list"), sec), btn(PId::Post(X::MailPanel), "Post the subscribe buttons here", sec)]));
+            rows.push(CreateActionRow::Buttons(vec![btn(PId::Tog(T::Mail), &label(s.mail_enabled, "Mail list"), sec)]));
             rows.push(channel_pick(PId::Pick(P::Mail), "Mail channel…"));
+            rows.push(role_pick(PId::MailRole, "Add a role to ping…"));
+            let opts: Vec<(String, String)> = s.mail_roles.iter().map(|r| (r.to_string(), inv.ctx.cache.guild(inv.guild_id).and_then(|g| g.roles.get(&serenity::RoleId::new(*r as u64)).map(|x| x.name.to_string())).unwrap_or_else(|| format!("deleted ({r})")))).collect();
+            rows.extend(string_pick(PId::MailRoleDel, "Stop pinging a role…", &opts));
         }
         Feature::Boost => {
             rows.push(CreateActionRow::Buttons(vec![btn(PId::Tog(T::Boost), &label(s.boost_enabled, "Boost messages"), sec), btn(PId::EditBoost, "Edit the text", ButtonStyle::Primary)]));
@@ -494,7 +504,6 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
             X::Daily => cc::question_post_core(&inv, "daily").await,
             X::Weekly => cc::question_post_core(&inv, "weekly").await,
             X::IntroButton => cc::intro_post_core(&inv, ci.channel_id.get() as i64).await,
-            X::MailPanel => cc::mail_panel_core(&inv, ci.channel_id.get() as i64).await,
         };
         ci.create_followup(&ctx.http, CreateInteractionResponseFollowup::new().embed(outcome_of("engage panel", false, res)).ephemeral(true).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
         return Ok(());
@@ -578,7 +587,7 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
                         Feature::Starboard
                     }
                     T::Mail => {
-                        drop(cc::mail_setup_core(&inv, Some(!s.mail_enabled), None).await?);
+                        drop(cc::mail_setup_core(&inv, Some(!s.mail_enabled), None, None, None).await?);
                         Feature::Mail
                     }
                     T::Boost => {
@@ -616,7 +625,7 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
                         Feature::Starboard
                     }
                     P::Mail => {
-                        drop(cc::mail_setup_core(&inv, None, Some(c)).await?);
+                        drop(cc::mail_setup_core(&inv, None, Some(c), None, None).await?);
                         Feature::Mail
                     }
                     P::Boost => {
@@ -673,6 +682,12 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &ComponentIntera
                 let l = first.parse::<i64>().map_err(|_| UserError("Pick a milestone.".into()))?;
                 drop(rc::milestone_remove_core(&inv, l).await?);
                 rewards_view(&inv, RF::Levels).await
+            }
+            PId::MailRole | PId::MailRoleDel => {
+                let r = first.parse::<i64>().map_err(|_| UserError("Pick a role.".into()))?;
+                let (add, remove) = if id == PId::MailRole { (Some(r), None) } else { (None, Some(r)) };
+                drop(cc::mail_setup_core(&inv, None, None, add, remove).await?);
+                feature_view(&inv, Feature::Mail).await
             }
             PId::AnnDel => {
                 let c = first.parse::<i64>().map_err(|_| UserError("Pick a channel.".into()))?;
@@ -758,7 +773,7 @@ mod tests {
 
     #[test]
     fn ids_roundtrip() {
-        let mut all = vec![PId::Home, PId::Community, PId::AnnDel, PId::AnnNew, PId::EditBoost, PId::AddQ(false), PId::AddQ(true)];
+        let mut all = vec![PId::Home, PId::Community, PId::AnnDel, PId::AnnNew, PId::MailRole, PId::MailRoleDel, PId::EditBoost, PId::AddQ(false), PId::AddQ(true)];
         for f in [Feature::Announce, Feature::Questions, Feature::Intros, Feature::Starboard, Feature::Mail, Feature::Boost] {
             all.push(PId::F(f));
         }

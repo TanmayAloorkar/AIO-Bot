@@ -1,7 +1,7 @@
 //! Live behaviour: question posting, starboard, mail list, boost thanks and the pop-up/button interactions.
 
 use super::commands as cc;
-use super::logic::{self, Cm, StarAct, MAIL_GAP};
+use super::logic::{self, Cm, StarAct};
 use super::store::{self, EngageSettings};
 use crate::invoker::Invoker;
 use crate::panel::flows::{modal_values, outcome_of};
@@ -11,14 +11,11 @@ use poise::serenity_prelude::{
     self as serenity, AutoArchiveDuration, ChannelId, CreateActionRow, CreateAllowedMentions, CreateButton, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseFollowup, CreateInteractionResponseMessage,
     CreateMessage, CreateThread, EditMessage, Message, MessageType, Reaction, ReactionType, RoleId, UserId,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 static CFG: RwLock<Option<(Instant, Arc<EngageSettings>)>> = RwLock::const_new(None);
-static MAIL_LOCK: Mutex<()> = Mutex::const_new(());
-static MAIL_JOBS: AtomicUsize = AtomicUsize::new(0);
 
 /// The settings, cached for 20 seconds (and dropped when they change).
 pub async fn cfg(data: &Data) -> Option<Arc<EngageSettings>> {
@@ -87,10 +84,6 @@ pub async fn tick(ctx: &serenity::Context, data: &Data) {
 
 // ---- Messages: mail list and boost thanks ----
 
-fn closed_dms(e: &serenity::Error) -> bool {
-    matches!(e, serenity::Error::Http(h) if h.status_code().is_some_and(|s| s.as_u16() == 403))
-}
-
 pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) {
     let Some(guild) = msg.guild_id.filter(|g| *g == data.home_guild) else { return };
     let Some(s) = cfg(data).await else { return };
@@ -101,7 +94,7 @@ pub async fn on_message(ctx: &serenity::Context, data: &Data, msg: &Message) {
         return;
     }
     if !msg.author.bot && s.mail_enabled && s.mail_channel == Some(msg.channel_id.get() as i64) {
-        send_mail(ctx, data, guild, msg).await;
+        send_mail(ctx, &s, guild, msg).await;
     }
 }
 
@@ -115,58 +108,21 @@ async fn thank_booster(ctx: &serenity::Context, s: &EngageSettings, guild: seren
     }
 }
 
-/// Mail from someone with Manage Messages goes to every subscriber as a DM, one at a time.
-async fn send_mail(ctx: &serenity::Context, data: &Data, guild: serenity::GuildId, msg: &Message) {
+/// Mail from someone with Manage Messages stays in its channel; the bot pings the mail roles under it.
+async fn send_mail(ctx: &serenity::Context, s: &EngageSettings, guild: serenity::GuildId, msg: &Message) {
+    if s.mail_roles.is_empty() || !logic::mail_has_content(&msg.content, msg.attachments.len()) {
+        return;
+    }
     let Ok(member) = guild.member(ctx, msg.author.id).await else { return };
     let can = ctx.cache.guild(guild).is_some_and(|g| g.channels.get(&msg.channel_id).is_some_and(|ch| g.user_permissions_in(ch, &member).manage_messages()));
     if !can {
         return;
     }
-    if !logic::mail_has_content(&msg.content, msg.attachments.len()) {
-        return;
+    let roles: Vec<RoleId> = s.mail_roles.iter().map(|r| RoleId::new(*r as u64)).collect();
+    let m = CreateMessage::new().content(logic::mail_ping(&s.mail_roles)).reference_message(msg).allowed_mentions(CreateAllowedMentions::new().roles(roles));
+    if let Err(e) = msg.channel_id.send_message(&ctx.http, m).await {
+        tracing::warn!("engage: pinging the mail roles failed: {e}");
     }
-    // One mail running plus one waiting; a burst of posts beyond that is dropped rather than queued for hours.
-    if !logic::mail_admit(MAIL_JOBS.fetch_add(1, Ordering::SeqCst)) {
-        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
-        tracing::warn!("engage: too many mails at once, dropping this one");
-        return;
-    }
-    let subs = store::subscribers(&data.db, guild.get() as i64).await.unwrap_or_default();
-    if subs.is_empty() {
-        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
-        return;
-    }
-    let embed = logic::mail_embed(&msg.author.name, &msg.content, msg.attachments.first().map(|a| a.url.as_str()));
-    let link = msg.link();
-    let (ctx, data, source) = (ctx.clone(), data.clone(), (msg.channel_id, msg.id));
-    tokio::spawn(async move {
-        let _turn = MAIL_LOCK.lock().await;
-        // A mail deleted while it waited (a typo, a mistake) is not sent.
-        if source.0.message(&ctx.http, source.1).await.is_err() {
-            MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
-            return;
-        }
-        for u in subs {
-            let m = CreateMessage::new().embed(embed.clone()).components(vec![CreateActionRow::Buttons(vec![CreateButton::new_link(link.clone()).label("Open in server")])]);
-            let res = async {
-                let dm = UserId::new(u as u64).create_dm_channel(&ctx.http).await?;
-                dm.id.send_message(&ctx.http, m).await
-            }
-            .await;
-            if let Err(e) = res {
-                if closed_dms(&e) {
-                    let _ = store::unsubscribe(&data.db, guild.get() as i64, u).await;
-                }
-            }
-            tokio::time::sleep(MAIL_GAP).await;
-        }
-        MAIL_JOBS.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// Someone who left stops getting mail.
-pub async fn on_leave(data: &Data, user: UserId) {
-    let _ = store::unsubscribe(&data.db, data.home_guild.get() as i64, user.get() as i64).await;
 }
 
 // ---- Starboard ----
@@ -273,8 +229,6 @@ async fn on_component(ctx: &serenity::Context, data: &Data, ci: &serenity::Compo
             Ok(m) => CreateInteractionResponse::Modal(m),
             Err(e) => say(Err(e)),
         },
-        Cm::MailSub => say(cc::mail_subscribe_core(&inv).await),
-        Cm::MailUnsub => say(cc::mail_unsubscribe_core(&inv).await),
         Cm::AnnounceModal(..) | Cm::IntroModal => return Ok(()),
     };
     ci.create_response(&ctx.http, resp).await?;

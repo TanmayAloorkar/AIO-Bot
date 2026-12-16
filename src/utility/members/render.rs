@@ -15,6 +15,8 @@ pub struct Vars {
     pub count: u64,
     pub inviter: Option<String>,
     pub age: String,
+    /// The member's avatar link, for the welcome thumbnail.
+    pub avatar: String,
 }
 
 pub fn fill(text: &str, v: &Vars) -> String {
@@ -71,6 +73,9 @@ pub fn validate(s: &MemberSettings) -> Result<(), UserError> {
     if len(&s.welcome_text) > if s.welcome_embed { 4000 } else { 2000 } || len(&s.goodbye_text) > 2000 {
         return bad("That message is too long (2,000 characters, or 4,000 in an embed).");
     }
+    if len(&s.welcome_footer) > 2048 {
+        return bad("The welcome footer can be at most 2,048 characters.");
+    }
     if len(&s.welcome_image) > 400 || len(&s.welcome_button_url) > 400 {
         return bad("Links can be at most 400 characters.");
     }
@@ -105,7 +110,12 @@ pub fn welcome_message(s: &MemberSettings, v: &Vars, user: u64) -> CreateMessage
         if !s.welcome_image.is_empty() {
             e = e.image(&s.welcome_image);
         }
-        if let Some(i) = &v.inviter {
+        if s.welcome_thumbnail && !v.avatar.is_empty() {
+            e = e.thumbnail(&v.avatar);
+        }
+        if !s.welcome_footer.trim().is_empty() {
+            e = e.footer(poise::serenity_prelude::CreateEmbedFooter::new(cut(fill(&s.welcome_footer, v), 2048)));
+        } else if let Some(i) = &v.inviter {
             e = e.footer(poise::serenity_prelude::CreateEmbedFooter::new(format!("Invited by {i}")));
         }
         m = m.content(&v.mention).embed(e);
@@ -234,13 +244,13 @@ mod tests {
     use chrono::TimeZone;
 
     fn vars() -> Vars {
-        Vars { user: "Nova".into(), mention: "<@7>".into(), server: "Scarlms".into(), count: 1235, inviter: None, age: "3 years".into() }
+        Vars { user: "Nova".into(), mention: "<@7>".into(), server: "Scarlms".into(), count: 1235, inviter: None, age: "3 years".into(), avatar: String::new() }
     }
 
     fn settings() -> MemberSettings {
         MemberSettings {
             guild_id: 1, welcome_enabled: true, welcome_channel: Some(2), welcome_embed: true, welcome_title: "Hi {user}".into(), welcome_text: "{mention} #{count} via {inviter}".into(),
-            welcome_colour: 0xae9eff, welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false,
+            welcome_colour: 0xae9eff, welcome_image: String::new(), welcome_button_label: String::new(), welcome_button_url: String::new(), welcome_dm: false, welcome_thumbnail: false, welcome_footer: String::new(),
             goodbye_enabled: true, goodbye_channel: Some(2), goodbye_embed: false, goodbye_text: "{user} left".into(), autoroles_humans: vec![], autoroles_bots: vec![],
         }
     }

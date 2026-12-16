@@ -13,10 +13,12 @@ async fn settings_are_logged(pool: PgPool) {
     s.qotd_enabled = true;
     s.qotd_channel = Some(10);
     s.announce_channels = vec![7, 8];
+    s.mail_roles = vec![30, 31, 32];
     save_settings(&pool, &s, &by()).await.unwrap();
     assert_eq!(settings(&pool, 1).await.unwrap(), s);
     let rows = list(&pool, 1, &ChangeFilter::default(), None, 50).await.unwrap();
     assert!(rows.iter().any(|r| r.area == "Engagement" && r.key == "qotd_enabled"));
+    assert!(rows.iter().any(|r| r.key == "mail_roles"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -52,7 +54,7 @@ async fn questions_pick_without_repeat_then_reset(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn intros_and_stars_and_mail(pool: PgPool) {
+async fn intros_and_stars(pool: PgPool) {
     save_intro(&pool, 1, 9, 100, 200).await.unwrap();
     save_intro(&pool, 1, 9, 100, 201).await.unwrap();
     assert_eq!(get_intro(&pool, 1, 9).await.unwrap().unwrap().message_id, 201, "one per member");
@@ -66,10 +68,4 @@ async fn intros_and_stars_and_mail(pool: PgPool) {
     delete_star(&pool, 500).await.unwrap();
     assert!(get_star(&pool, 500).await.unwrap().is_none());
 
-    assert_eq!(subscribe(&pool, 1, 1, 2).await.unwrap(), Subscribed::Added);
-    assert_eq!(subscribe(&pool, 1, 1, 2).await.unwrap(), Subscribed::Already);
-    assert_eq!(subscribe(&pool, 1, 2, 2).await.unwrap(), Subscribed::Added);
-    assert_eq!(subscribe(&pool, 1, 3, 2).await.unwrap(), Subscribed::Full);
-    assert_eq!(subscribers(&pool, 1).await.unwrap(), vec![1, 2]);
-    assert!(unsubscribe(&pool, 1, 1).await.unwrap() && !unsubscribe(&pool, 1, 1).await.unwrap());
 }
