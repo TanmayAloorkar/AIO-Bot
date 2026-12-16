@@ -112,6 +112,7 @@ pub async fn resolve(ctx: &serenity::Context, data: &Data, id: i64) {
     let given = store::answers(&data.db, id).await.unwrap_or_default();
     let mut counts = vec![0i64; g.options.len()];
     let pts = logic::points(&g.difficulty);
+    let per_point = crate::economy::store::settings(&data.db, g.guild_id).await.map_or(0, |s| i64::from(s.trivia_per_point));
     let mut winners = vec![];
     for (user, choice) in &given {
         let right = *choice == g.correct_idx;
@@ -123,6 +124,9 @@ pub async fn resolve(ctx: &serenity::Context, data: &Data, id: i64) {
         }
         if let Err(e) = store::score(&data.db, g.guild_id, *user, right, pts).await {
             tracing::warn!("fun: scoring trivia {id} failed: {e}");
+        }
+        if right && per_point > 0 {
+            let _ = crate::economy::store::grant(&data.db, g.guild_id, *user, pts * per_point).await;
         }
     }
     let Some(m) = g.message_id else { return };
