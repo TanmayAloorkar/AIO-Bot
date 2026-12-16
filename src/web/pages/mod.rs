@@ -12,6 +12,7 @@ pub mod safety;
 pub mod members;
 pub mod community;
 pub mod engage;
+pub mod fun;
 pub mod giveaways;
 pub mod rewards;
 pub mod roles;
