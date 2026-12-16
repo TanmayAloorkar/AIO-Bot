@@ -21,7 +21,7 @@ type Views = (CreateEmbed, Vec<CreateActionRow>);
 
 const PAGES: [(StaffPage, &str, &str); 5] = [
     (StaffPage::Status, "🟢 Status", "Set yourself available, busy or unavailable."),
-    (StaffPage::Standby, "⏱️ Standby", "Temporary mod permissions for sub-staff."),
+    (StaffPage::Standby, "⏱️ Standby", "Temporary mod permissions for helpers."),
     (StaffPage::Handoff, "📝 Handoff", "Notes for the next shift."),
     (StaffPage::Modmail, "📬 Modmail", "Waiting tickets, blocks, snippets, history."),
     (StaffPage::Settings, "⚙️ Settings", "Channels, roles, modmail and appeals · Manage Server only"),
@@ -123,7 +123,7 @@ pub fn standby_page(mine: Option<&StandbySession>, admin: Option<StandbyAdmin>) 
                 .min_values(0)
                 .max_values(1),
         ));
-        rows.push(role_select(SettingKey::SubstaffRoles, "Sub-staff roles", &s.substaff_roles));
+        rows.push(role_select(SettingKey::SubstaffRoles, "Helper roles (Asteria ✶)", &s.substaff_roles));
         // The presser's own session already has "End my Standby": a second button with its id would be rejected.
         let ends: Vec<CreateButton> = a.sessions.iter().filter(|s| mine.is_none_or(|m| m.id != s.id)).take(5).map(|s| btn(StaffId::StandbyEnd(s.id), &format!("End #{}", s.id), ButtonStyle::Danger)).collect();
         if !ends.is_empty() {
@@ -192,7 +192,7 @@ fn role_select(key: SettingKey, placeholder: &str, current: &[i64]) -> CreateAct
     )
 }
 
-/// Settings (Manage Server). Sub-staff roles live on the Standby page: Discord allows five rows.
+/// Settings (Manage Server). Helper roles live on the Standby page: Discord allows five rows.
 pub fn settings_page(s: &StaffSettings) -> Views {
     let e = cfg::view_embed(s).footer(CreateEmbedFooter::new("Turning modmail or appeals on needs the modmail channel and ticket category."));
     let toggle = |k: ToggleKey, name: &str, on: bool| btn(StaffId::Toggle(k), &format!("{} {name}", if on { "Turn off" } else { "Turn on" }), if on { ButtonStyle::Danger } else { ButtonStyle::Success });

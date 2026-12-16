@@ -1,4 +1,4 @@
-//! Standby (spec §6): sub-staff switch on a temporary role and a limited command set.
+//! Standby (spec §6): helpers switch on a temporary role and a limited command set.
 use super::ids::StaffId;
 use super::logic::{extend_to, Audience, EXTEND_MINS, WARN_BEFORE_MINS};
 use super::status;
@@ -37,7 +37,7 @@ pub fn should_warn(session_ended: bool, ends: DateTime<Utc>, now: DateTime<Utc>)
 /// Why a start is refused, first reason wins.
 pub fn start_check(substaff: bool, blocked: bool, active: bool, role_set: bool, mins: i64, max_mins: i32) -> Result<(), String> {
     if !substaff {
-        return Err("Only members with a sub-staff role can go on Standby.".into());
+        return Err("Only members with a helper role can go on Standby.".into());
     }
     if blocked {
         return Err("This member is blocked from Standby.".into());
@@ -62,7 +62,7 @@ fn how_label(how: &str) -> &'static str {
         "expired" => "time ran out",
         "self" => "ended by the member",
         "admin" => "ended by an admin",
-        "role_lost" => "sub-staff role lost",
+        "role_lost" => "helper role lost",
         "blocked" => "blocked from Standby",
         _ => "failed to start",
     }
@@ -314,7 +314,7 @@ async fn warn_member(ctx: &serenity::Context, data: &Data, id: i64) -> Result<()
     Ok(())
 }
 
-/// Losing every sub-staff role ends the member's session.
+/// Losing every helper role ends the member's session.
 pub async fn on_member_update(ctx: &serenity::Context, data: &Data, guild: GuildId, user: UserId, roles: &[RoleId]) {
     if guild != data.home_guild {
         return;
@@ -435,14 +435,14 @@ mod tests {
     fn start_refusals() {
         assert_eq!(start_check(true, false, false, true, 60, 180), Ok(()));
         assert_eq!(start_check(true, false, false, true, 180, 180), Ok(()));
-        assert!(start_check(false, false, false, true, 60, 180).unwrap_err().contains("sub-staff"));
+        assert!(start_check(false, false, false, true, 60, 180).unwrap_err().contains("helper"));
         assert!(start_check(true, true, false, true, 60, 180).unwrap_err().contains("blocked"));
         assert!(start_check(true, false, true, true, 60, 180).unwrap_err().contains("already"));
         assert!(start_check(true, false, false, false, 60, 180).unwrap_err().contains("Standby role"));
         assert!(start_check(true, false, false, true, 181, 180).unwrap_err().contains("180 minutes"));
         assert!(start_check(true, false, false, true, 0, 180).is_err());
-        // Not sub-staff beats every other reason; blocked beats active.
-        assert!(start_check(false, true, true, false, 999, 180).unwrap_err().contains("sub-staff"));
+        // Not a helper beats every other reason; blocked beats active.
+        assert!(start_check(false, true, true, false, 999, 180).unwrap_err().contains("helper"));
         assert!(start_check(true, true, true, false, 999, 180).unwrap_err().contains("blocked"));
     }
 

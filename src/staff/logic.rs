@@ -298,10 +298,10 @@ pub fn toggle_check(ss: &StaffSettings, on: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Refusal when the Standby role or sub-staff roles change while sessions run.
-pub const STANDBY_LOCKED: &str = "End the active Standby sessions before changing the Standby role or sub-staff roles.";
+/// Refusal when the Standby role or helper roles change while sessions run.
+pub const STANDBY_LOCKED: &str = "End the active Standby sessions before changing the Standby role or helper roles.";
 
-/// A session's limits come from who counts as sub-staff and which role it holds: both stay fixed while one runs.
+/// A session's limits come from who count as helpers and which role it holds: both stay fixed while one runs.
 pub fn standby_settings_locked(active_sessions: usize) -> Result<(), &'static str> {
     if active_sessions > 0 { Err(STANDBY_LOCKED) } else { Ok(()) }
 }

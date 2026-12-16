@@ -90,7 +90,7 @@ pub async fn collect(inv: &Invoker<'_>) -> Result<(Vec<HealthLine>, Vec<HealthLi
             modmail_on: ss.modmail_enabled,
             no_modmail_roles: ss.modmail_roles.is_empty(),
             modmail_channel_missing: feature_on && !exists(ss.modmail_channel),
-            // The board and Standby announcements need it once sub-staff exist.
+            // The board and Standby announcements need it once helpers exist.
             staff_channel_missing: if ss.staff_channel.is_some() { !exists(ss.staff_channel) } else { !ss.substaff_roles.is_empty() },
             category_no_manage: feature_on && category_manage != Some(true),
             standby_role_above_bot: standby_role.is_some_and(|r| r.position >= top),

@@ -16,6 +16,8 @@ pub struct MemberSettings {
     pub welcome_button_label: String,
     pub welcome_button_url: String,
     pub welcome_dm: bool,
+    pub welcome_thumbnail: bool,
+    pub welcome_footer: String,
     pub goodbye_enabled: bool,
     pub goodbye_channel: Option<i64>,
     pub goodbye_embed: bool,
@@ -24,7 +26,7 @@ pub struct MemberSettings {
     pub autoroles_bots: Vec<i64>,
 }
 
-const COLUMNS: &str = "guild_id, welcome_enabled, welcome_channel, welcome_embed, welcome_title, welcome_text, welcome_colour, welcome_image, welcome_button_label, welcome_button_url, welcome_dm, goodbye_enabled, goodbye_channel, goodbye_embed, goodbye_text, autoroles_humans, autoroles_bots";
+const COLUMNS: &str = "guild_id, welcome_enabled, welcome_channel, welcome_embed, welcome_title, welcome_text, welcome_colour, welcome_image, welcome_button_label, welcome_button_url, welcome_dm, welcome_thumbnail, welcome_footer, goodbye_enabled, goodbye_channel, goodbye_embed, goodbye_text, autoroles_humans, autoroles_bots";
 
 pub async fn get(db: &PgPool, guild: i64) -> sqlx::Result<MemberSettings> {
     sqlx::query("INSERT INTO member_settings (guild_id) VALUES ($1) ON CONFLICT DO NOTHING").bind(guild).execute(db).await?;
@@ -38,7 +40,7 @@ pub async fn save(db: &PgPool, s: &MemberSettings, by: &ChangeBy) -> sqlx::Resul
     sqlx::query(
         "UPDATE member_settings SET welcome_enabled=$2, welcome_channel=$3, welcome_embed=$4, welcome_title=$5, welcome_text=$6, welcome_colour=$7, \
          welcome_image=$8, welcome_button_label=$9, welcome_button_url=$10, welcome_dm=$11, goodbye_enabled=$12, goodbye_channel=$13, goodbye_embed=$14, \
-         goodbye_text=$15, autoroles_humans=$16, autoroles_bots=$17, updated_at=now() WHERE guild_id=$1",
+         goodbye_text=$15, autoroles_humans=$16, autoroles_bots=$17, welcome_thumbnail=$18, welcome_footer=$19, updated_at=now() WHERE guild_id=$1",
     )
     .bind(s.guild_id)
     .bind(s.welcome_enabled)
@@ -57,6 +59,8 @@ pub async fn save(db: &PgPool, s: &MemberSettings, by: &ChangeBy) -> sqlx::Resul
     .bind(&s.goodbye_text)
     .bind(&s.autoroles_humans)
     .bind(&s.autoroles_bots)
+    .bind(s.welcome_thumbnail)
+    .bind(&s.welcome_footer)
     .execute(&mut *tx)
     .await?;
     record(&mut tx, s.guild_id, by, MemberSettings::AREA, &crate::changes::diff(&old, s)).await?;
@@ -78,6 +82,8 @@ impl Audited for MemberSettings {
             ("welcome_button_label", self.welcome_button_label.clone()),
             ("welcome_button_url", self.welcome_button_url.clone()),
             ("welcome_dm", self.welcome_dm.to_string()),
+            ("welcome_thumbnail", self.welcome_thumbnail.to_string()),
+            ("welcome_footer", self.welcome_footer.clone()),
             ("goodbye_enabled", self.goodbye_enabled.to_string()),
             ("goodbye_channel", ch(self.goodbye_channel)),
             ("goodbye_embed", self.goodbye_embed.to_string()),

@@ -565,20 +565,20 @@ async fn st_modmail_roles_clear(ctx: Context<'_>) -> Result<(), Error> {
     st_roles(ctx, SettingKey::ModmailRoles, staff_cfg::RoleChange::Clear).await
 }
 
-/// Make this role sub-staff (may use Standby).
-#[poise::command(slash_command, guild_only, rename = "substaff-roles-add")]
+/// Make this role a helper role (Asteria ✶; may use Standby).
+#[poise::command(slash_command, guild_only, rename = "helper-roles-add")]
 async fn st_substaff_roles_add(ctx: Context<'_>, role: Role) -> Result<(), Error> {
     st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Add(role.id.get() as i64)).await
 }
 
-/// Stop treating this role as sub-staff.
-#[poise::command(slash_command, guild_only, rename = "substaff-roles-remove")]
+/// Stop treating this role as a helper role.
+#[poise::command(slash_command, guild_only, rename = "helper-roles-remove")]
 async fn st_substaff_roles_remove(ctx: Context<'_>, role: Role) -> Result<(), Error> {
     st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Remove(role.id.get() as i64)).await
 }
 
-/// No sub-staff roles.
-#[poise::command(slash_command, guild_only, rename = "substaff-roles-clear")]
+/// No helper roles.
+#[poise::command(slash_command, guild_only, rename = "helper-roles-clear")]
 async fn st_substaff_roles_clear(ctx: Context<'_>) -> Result<(), Error> {
     st_roles(ctx, SettingKey::SubstaffRoles, staff_cfg::RoleChange::Clear).await
 }

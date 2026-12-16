@@ -1,8 +1,8 @@
 //! Cores for community interaction (shared by slash commands, the panel and the dashboard), plus the slash commands.
 
 use super::hooks;
-use super::logic::{self, Cm, DAYS, MAX_ANNOUNCE_CHANNELS, MAX_QUESTIONS, MAX_SUBS};
-use super::store::{self, EngageSettings, Subscribed};
+use super::logic::{self, Cm, DAYS, MAX_ANNOUNCE_CHANNELS, MAX_MAIL_ROLES, MAX_QUESTIONS};
+use super::store::{self, EngageSettings};
 use crate::invoker::Invoker;
 use crate::moderation::perms::require_manage_server;
 use crate::reply::{self, Tone};
@@ -98,8 +98,8 @@ pub async fn view(inv: &Invoker<'_>, f: Feature) -> Result<CreateEmbed, Error> {
         Feature::Mail => reply::done(
             Tone::Panel,
             "Mail list",
-            &[("State", on_off(s.mail_enabled)), ("Channel", ch(s.mail_channel)), ("Subscribers", store::subscribers(&inv.data.db, gid(inv)).await?.len().to_string())],
-            Some("Posts by staff with Manage Messages in the channel go to subscribers by DM."),
+            &[("State", on_off(s.mail_enabled)), ("Channel", ch(s.mail_channel)), ("Pings", if s.mail_roles.is_empty() { "No roles".into() } else { s.mail_roles.iter().map(|r| format!("<@&{r}>")).collect::<Vec<_>>().join(" ") })],
+            Some("Mail stays in the channel. When staff with Manage Messages post there, the bot pings these roles under it."),
         ),
         Feature::Boost => reply::done(Tone::Panel, "Boost messages", &[("State", on_off(s.boost_enabled)), ("Channel", s.boost_channel.map_or("Where the boost happened".into(), |c| format!("<#{c}>"))), ("Text", format!("`{}`", cut(s.boost_text.clone(), 300)))], Some("{user}, {name}, {count} and {server} are filled in.")),
     })
@@ -350,46 +350,36 @@ pub async fn starboard_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, chan
 
 // ---- Mail list ----
 
-pub async fn mail_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, channel: Option<i64>) -> Result<CreateEmbed, Error> {
+pub async fn mail_setup_core(inv: &Invoker<'_>, enabled: Option<bool>, channel: Option<i64>, add_role: Option<i64>, remove_role: Option<i64>) -> Result<CreateEmbed, Error> {
     change(inv, |s| {
         s.mail_enabled = enabled.unwrap_or(s.mail_enabled);
         s.mail_channel = channel.or(s.mail_channel);
+        if let Some(r) = add_role.filter(|r| !s.mail_roles.contains(r)) {
+            if s.mail_roles.len() >= MAX_MAIL_ROLES {
+                return Err(UserError(format!("At most {MAX_MAIL_ROLES} roles can be pinged. Remove one first.")));
+            }
+            s.mail_roles.push(r);
+        }
+        if let Some(r) = remove_role {
+            s.mail_roles.retain(|x| *x != r);
+        }
         need(!s.mail_enabled || s.mail_channel.is_some(), "the mail channel")
     })
     .await?;
     view(inv, Feature::Mail).await
 }
 
-pub async fn mail_subscribe_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
-    let s = store::settings(&inv.data.db, gid(inv)).await?;
-    if !s.mail_enabled {
-        return refuse("The mail list isn't open right now.");
+/// The dashboard's whole list of ping roles in one step.
+pub async fn mail_roles_core(inv: &Invoker<'_>, roles: Vec<i64>) -> Result<CreateEmbed, Error> {
+    if roles.len() > MAX_MAIL_ROLES {
+        return refuse(&format!("At most {MAX_MAIL_ROLES} roles can be pinged."));
     }
-    if quarantined(inv).await {
-        return refuse("You can't subscribe while you're in quarantine.");
-    }
-    Ok(match store::subscribe(&inv.data.db, gid(inv), inv.user.id.get() as i64, MAX_SUBS).await? {
-        Subscribed::Added => reply::done(Tone::Panel, "Subscribed", &[], Some("You'll get mail by DM. Keep DMs from server members on. /mail unsubscribe stops it.")),
-        Subscribed::Already => reply::done(Tone::Panel, "Already subscribed", &[], None),
-        Subscribed::Full => return refuse("The mail list is full."),
+    change(inv, |s| {
+        s.mail_roles = roles;
+        Ok(())
     })
-}
-
-pub async fn mail_unsubscribe_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
-    if !store::unsubscribe(&inv.data.db, gid(inv), inv.user.id.get() as i64).await? {
-        return refuse("You weren't subscribed.");
-    }
-    Ok(reply::done(Tone::Panel, "Unsubscribed", &[], Some("No more mail by DM.")))
-}
-
-pub async fn mail_panel_core(inv: &Invoker<'_>, channel: i64) -> Result<CreateEmbed, Error> {
-    require_manage_server(inv).await?;
-    let (e, rows) = logic::mail_panel();
-    if let Err(err) = ChannelId::new(channel as u64).send_message(&inv.ctx.http, CreateMessage::new().embed(e).components(rows)).await {
-        tracing::warn!("engage: posting the mail panel failed: {err}");
-        return refuse("I couldn't post in that channel. Check my permissions there.");
-    }
-    Ok(reply::done(Tone::Panel, "Mail panel posted", &[("Channel", format!("<#{channel}>"))], None))
+    .await?;
+    view(inv, Feature::Mail).await
 }
 
 // ---- Boost messages ----
@@ -551,34 +541,21 @@ pub async fn starboard(
 }
 
 /// The mail list.
-#[poise::command(slash_command, guild_only, subcommands("m_subscribe", "m_unsubscribe", "m_panel", "m_setup"))]
+#[poise::command(slash_command, guild_only, subcommands("m_setup"))]
 pub async fn mail(_: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Get the mail by direct message.
-#[poise::command(slash_command, guild_only, rename = "subscribe")]
-async fn m_subscribe(ctx: Context<'_>) -> Result<(), Error> {
-    reply::send(ctx, mail_subscribe_core(&Invoker::from_poise(ctx)?).await?).await
-}
-
-/// Stop getting the mail.
-#[poise::command(slash_command, guild_only, rename = "unsubscribe")]
-async fn m_unsubscribe(ctx: Context<'_>) -> Result<(), Error> {
-    reply::send(ctx, mail_unsubscribe_core(&Invoker::from_poise(ctx)?).await?).await
-}
-
-/// Staff: post the subscribe buttons in a channel.
-#[poise::command(slash_command, guild_only, rename = "panel", default_member_permissions = "MANAGE_GUILD")]
-async fn m_panel(ctx: Context<'_>, #[description = "Channel (default: here)"] #[channel_types("Text", "News")] channel: Option<serenity::GuildChannel>) -> Result<(), Error> {
-    ctx.defer_ephemeral().await?;
-    reply::send(ctx, mail_panel_core(&Invoker::from_poise(ctx)?, channel.map_or(here(ctx), |c| c.id.get() as i64)).await?).await
-}
-
-/// Staff: turn the mail list on or off and pick the mail channel.
+/// Staff: turn the mail list on or off, pick the mail channel and the roles to ping.
 #[poise::command(slash_command, guild_only, rename = "setup", default_member_permissions = "MANAGE_GUILD")]
-async fn m_setup(ctx: Context<'_>, #[description = "Turn the mail list on or off"] enabled: Option<bool>, #[description = "The mail channel"] #[channel_types("Text", "News")] channel: Option<serenity::GuildChannel>) -> Result<(), Error> {
-    reply::send(ctx, mail_setup_core(&Invoker::from_poise(ctx)?, enabled, channel.map(|c| c.id.get() as i64)).await?).await
+async fn m_setup(
+    ctx: Context<'_>,
+    #[description = "Turn the mail list on or off"] enabled: Option<bool>,
+    #[description = "The mail channel"] #[channel_types("Text", "News")] channel: Option<serenity::GuildChannel>,
+    #[description = "A role to ping when mail is posted (Twitch Subs, Booster, Ko-fi)"] add_role: Option<serenity::Role>,
+    #[description = "A role to stop pinging"] remove_role: Option<serenity::Role>,
+) -> Result<(), Error> {
+    reply::send(ctx, mail_setup_core(&Invoker::from_poise(ctx)?, enabled, channel.map(|c| c.id.get() as i64), add_role.map(|r| r.id.get() as i64), remove_role.map(|r| r.id.get() as i64)).await?).await
 }
 
 /// Staff: set up thank-you messages for server boosts.

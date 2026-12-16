@@ -34,7 +34,7 @@ pub fn view_embed(s: &store::StaffSettings) -> CreateEmbed {
             ("Ticket category", chan(s.ticket_category)),
             ("Staff channel", chan(s.staff_channel)),
             ("Modmail roles", role_mentions(&s.modmail_roles)),
-            ("Sub-staff roles", role_mentions(&s.substaff_roles)),
+            ("Helper roles", role_mentions(&s.substaff_roles)),
             ("Standby role", s.standby_role.map_or("not set".into(), |r| format!("<@&{r}>"))),
             ("Standby commands", if s.standby_commands.is_empty() { "none".into() } else { s.standby_commands.join(", ") }),
             ("Standby max", format!("{} min", s.standby_max_mins)),
@@ -107,7 +107,7 @@ async fn locked(inv: &Invoker<'_>) -> Result<(), Error> {
     standby_settings_locked(n).map_err(|e| UserError(e.into()).into())
 }
 
-/// Changes the modmail or sub-staff role list.
+/// Changes the modmail or helper role list.
 pub async fn set_roles(inv: &Invoker<'_>, key: SettingKey, change: RoleChange) -> Result<CreateEmbed, Error> {
     if key == SettingKey::SubstaffRoles {
         locked(inv).await?;
@@ -142,7 +142,7 @@ pub async fn set_standby_role(inv: &Invoker<'_>, role: Option<i64>) -> Result<Cr
     .0)
 }
 
-/// Sets which commands sub-staff may use on Standby.
+/// Sets which commands helpers may use on Standby.
 pub async fn set_standby_commands(inv: &Invoker<'_>, tokens: Vec<String>) -> Result<CreateEmbed, Error> {
     let tokens = parse_standby_commands(&tokens.join(",")).map_err(UserError)?;
     Ok(update(inv, |s| {

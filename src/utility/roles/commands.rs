@@ -738,6 +738,7 @@ fn input(
         author: t(author),
         button_label: t(button_label),
         button_url: t(button_url),
+        ..Default::default()
     }
 }
 

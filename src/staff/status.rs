@@ -70,7 +70,7 @@ pub fn validate_note(note: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
-/// Staff means mod roles, Administrators and sub-staff roles (spec §13), in the home guild.
+/// Staff means mod roles, Administrators and helper roles (spec §13), in the home guild.
 pub(crate) async fn require_staff(ctx: &serenity::Context, data: &Data, user: UserId) -> Result<(), Error> {
     let facts = modmail::facts_of(ctx, data, user).await?;
     let g = data.home_guild.get() as i64;

@@ -133,7 +133,7 @@ fn is_unknown_ban_code(code: isize) -> bool {
     code == 10026
 }
 
-/// Sub-staff never act on raw Discord permissions: only on Standby, only the admin-chosen commands.
+/// Helpers never act on raw Discord permissions: only on Standby, only the admin-chosen commands.
 /// `standby` is the command (and, for a timeout, its seconds) when the caller has a Standby mapping.
 pub fn gate(
     invoker: &MemberFacts,
@@ -161,7 +161,7 @@ pub fn gate(
     Ok(())
 }
 
-/// View-only access: like `gate` with no Standby mapping, but sub-staff may look.
+/// View-only access: like `gate` with no Standby mapping, but helpers may look.
 pub fn gate_view(invoker: &MemberFacts, gs: &GuildSettings, ss: &StaffSettings, required: Permissions) -> Result<(), String> {
     if is_staff(invoker, gs, ss) {
         return Ok(());
@@ -182,12 +182,12 @@ pub async fn authorize_key(inv: &Invoker<'_>, required: Permissions, target: Opt
     authorize_inner(inv, required, target, Some(key), None, false).await
 }
 
-/// For view-only commands: also lets sub-staff through. Never use for anything that changes state.
+/// For view-only commands: also lets helpers through. Never use for anything that changes state.
 pub async fn authorize_view(inv: &Invoker<'_>, required: Permissions, target: Option<UserId>) -> Result<GuildSettings, Error> {
     authorize_inner(inv, required, target, None, None, true).await
 }
 
-/// Like `authorize`, but a sub-staff-only invoker passes when Standby allows `cmd`.
+/// Like `authorize`, but a helper-only invoker passes when Standby allows `cmd`.
 /// For `Timeout`, `timeout_secs` must be `Some(effective seconds)`.
 pub async fn authorize_cmd(
     inv: &Invoker<'_>,

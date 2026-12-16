@@ -1,4 +1,4 @@
-//! Staff & modmail: modmail and appeals, the staff channel, sub-staff and Standby.
+//! Staff & modmail: modmail and appeals, the staff channel and Standby for helpers (Asteria ✶, trial staff).
 
 use super::form::{categories, channel_select, checked, checks, chosen, field, group, int, on, picked, picker, row, switch, text_channels};
 use super::permissions::{assignable_roles, pickable_roles};
@@ -44,10 +44,10 @@ fn roles_text(ids: &[i64], n: &Names) -> String {
 impl TabbedPage for StaffPage {
     const PATH: &'static str = "/staff";
     const TITLE: &'static str = "Staff & modmail";
-    const SUB: &'static str = "Tickets, appeals, the staff board and Standby.";
+    const SUB: &'static str = "Tickets, appeals, the staff board and Standby for helpers.";
     const NAV: NavItem = NavItem::Staff;
     const AREA: &'static str = "Staff";
-    const TABS: &'static [(&'static str, &'static str)] = &[("mail", "Modmail & appeals"), ("standby", "Staff & Standby")];
+    const TABS: &'static [(&'static str, &'static str)] = &[("mail", "Modmail & appeals"), ("standby", "Helpers & Standby")];
 
     async fn view(staff: &Staff, state: &WebState, tab: &'static str, _q: &Fields) -> Result<View, crate::Error> {
         let s = store::get_settings(&state.db, staff.bot.data.home_guild.get() as i64).await?;
@@ -71,11 +71,11 @@ impl TabbedPage for StaffPage {
                 html: row("Staff channel", "Status board and staff alerts.", None, &field("sc", "Channel", &channel_select("sc", "sc", &chans, s.staff_channel, "#")))
                     + &row(
                         "Standby",
-                        "Sub-staff get a few commands for a while when a mod is away.",
+                        "Helpers (Asteria ✶, trial staff) get a few moderator commands for a while when the mods are away. Event Manager, Event Helper and The Bald Secretary are sub-staff with their own permissions and don't use Standby.",
                         None,
-                        &(group("sub", "Sub-staff roles", &picker("sub", &roles, &s.substaff_roles, "@"))
-                            + &field("sr", "Standby role", &channel_select("sr", "sr", &assignable_roles(staff), s.standby_role, "@"))
-                            + &group("cmd", "Commands while on Standby", &checks("cmd", &cmds(), &s.standby_commands))
+                        &(group("sub", "Helper roles (who may go on Standby)", &picker("sub", &roles, &s.substaff_roles, "@"))
+                            + &field("sr", "Standby role (given while on Standby)", &channel_select("sr", "sr", &assignable_roles(staff), s.standby_role, "@"))
+                            + &group("cmd", &format!("Commands while on Standby ({})", s.standby_role.map_or("no Standby role set".to_string(), |r| Names::of(staff).role(r))), &checks("cmd", &cmds(), &s.standby_commands))
                             + &field("max", "Longest session", &super::form::num("max", "max", s.standby_max_mins.into(), "minutes"))),
                     ),
                 shown: format!("{:?}|{:?}|{:?}|{:?}|{}", s.staff_channel, s.substaff_roles, s.standby_role, s.standby_commands, s.standby_max_mins),
@@ -123,7 +123,7 @@ impl TabbedPage for StaffPage {
                 let sub = picked(form, "sub", &roles, &s.substaff_roles);
                 if sub != sorted(&s.substaff_roles) {
                     let _ = core::set_roles(inv, SettingKey::SubstaffRoles, if sub.is_empty() { RoleChange::Clear } else { RoleChange::Set(sub.clone()) }).await?;
-                    done.push(format!("Sub-staff roles: {}", roles_text(&sub, &n)));
+                    done.push(format!("Helper roles: {}", roles_text(&sub, &n)));
                 }
                 let sr = chosen(form, "sr", &low, s.standby_role);
                 if sr != s.standby_role {

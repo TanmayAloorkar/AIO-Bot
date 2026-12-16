@@ -239,6 +239,17 @@ label.rm:focus-within{outline:2px solid var(--lav);outline-offset:2px}
 .dc .emb{margin-top:4px;background:#2b2d31;border-left:4px solid var(--lav);border-radius:4px;padding:10px 14px 12px}
 .dc .et{font-weight:700;color:#fff}.dc .ed{margin-top:6px;line-height:1.4;overflow-wrap:anywhere}.dc .efo{margin-top:10px;font-size:12px;color:#b5bac1}
 .dc .btns{margin-top:8px}.dc .db{display:inline-block;background:#4e5058;color:#fff;border-radius:4px;padding:6px 14px;font-size:14px}
+.dc .emb{position:relative}
+.dc .ethumb{float:right;width:56px;height:56px;border-radius:50%;margin:0 0 8px 12px}
+.dc .eimg{display:block;max-width:100%;max-height:220px;border-radius:4px;margin-top:10px}
+.dc .eimg.ph{padding:28px 12px;text-align:center;background:#1e1f22;color:#b5bac1;font-size:12px}
+/* tabs read as bold text, not underlined links */
+a.tab{text-decoration:none}
+.tab.on{font-weight:700;border-bottom-color:transparent}
+/* the menu and the page scroll separately */
+.shell{height:100vh;overflow:hidden}
+.side,.main{height:100vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent}
+@media (max-width:900px){.shell{height:auto;overflow:visible}.side,.main{height:auto;overflow:visible}}
 "##;
 
 pub const JS: &str = r##"// Night sky (decorative, behind the page): lavender stars that twinkle and drift with the pointer, a few pink four-point sparkles,

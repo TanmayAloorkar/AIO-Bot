@@ -6,15 +6,11 @@ use crate::utility::roles::logic::cut;
 use crate::UserError;
 use chrono::{DateTime, Datelike, Duration as Span, Timelike, Utc};
 use poise::serenity_prelude::{ButtonStyle, PermissionOverwrite, PermissionOverwriteType, Permissions, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor, CreateEmbedFooter, CreateInputText, CreateModal, InputTextStyle};
-use std::time::Duration;
 
 pub const MAX_ANNOUNCE_CHANNELS: usize = 5;
 pub const MAX_QUESTIONS: i64 = 200;
-pub const MAX_SUBS: i64 = 2000;
-pub const MAIL_GAP: Duration = Duration::from_millis(1100);
+pub const MAX_MAIL_ROLES: usize = 5;
 pub const STAR_MAX: i32 = 25;
-/// One mail being sent plus one waiting; more are dropped so a burst of posts can't flood DMs.
-pub const MAIL_QUEUE_MAX: usize = 2;
 
 fn bad<T>(m: &str) -> Result<T, UserError> {
     Err(UserError(m.into()))
@@ -188,12 +184,7 @@ pub fn capped(lines: Vec<String>, max: usize) -> Vec<String> {
     v
 }
 
-/// Another mail may start when fewer than the queue limit are running or waiting.
-pub fn mail_admit(in_flight: usize) -> bool {
-    in_flight < MAIL_QUEUE_MAX
-}
-
-/// A mail needs some text or a file to be worth a DM.
+/// A mail needs some text or a file to be worth a ping.
 pub fn mail_has_content(text: &str, attachments: usize) -> bool {
     !text.trim().is_empty() || attachments > 0
 }
@@ -251,17 +242,10 @@ pub fn star_embed(author: &str, avatar: &str, content: &str, image: Option<&str>
 
 // ---- Mail list ----
 
-pub fn mail_embed(author: &str, text: &str, attachment: Option<&str>) -> CreateEmbed {
-    let mut body = cut(text.trim().to_string(), 3900);
-    if let Some(a) = attachment {
-        body.push_str(&format!("\n\nAttachment: {a}"));
-    }
-    CreateEmbed::new().colour(Tone::Panel.colour()).title("New mail").description(body).footer(CreateEmbedFooter::new(format!("From {author} // /mail unsubscribe in the server to stop these")))
-}
-
-pub fn mail_panel() -> (CreateEmbed, Vec<CreateActionRow>) {
-    let e = CreateEmbed::new().colour(Tone::Panel.colour()).title("Mail list").description("Subscribe to get the mail posted here as a direct message. You can stop any time.");
-    (e, vec![CreateActionRow::Buttons(vec![CreateButton::new(cm_id(&Cm::MailSub)).label("Subscribe").style(ButtonStyle::Primary), CreateButton::new(cm_id(&Cm::MailUnsub)).label("Unsubscribe").style(ButtonStyle::Secondary)])])
+/// The line the bot posts under a mail: one mention for each ping role.
+pub fn mail_ping(roles: &[i64]) -> String {
+    let who = roles.iter().map(|r| format!("<@&{r}>")).collect::<Vec<_>>().join(" ");
+    format!("{who} New mail above.")
 }
 
 // ---- Boost messages ----
@@ -283,8 +267,6 @@ pub enum Cm {
     AnnounceModal(u64, u64),
     IntroBtn,
     IntroModal,
-    MailSub,
-    MailUnsub,
 }
 
 pub fn cm_id(c: &Cm) -> String {
@@ -293,8 +275,6 @@ pub fn cm_id(c: &Cm) -> String {
         Cm::AnnounceModal(ch, r) => format!("en:cm:am:{ch}:{r}"),
         Cm::IntroBtn => "en:cm:ib".into(),
         Cm::IntroModal => "en:cm:im".into(),
-        Cm::MailSub => "en:cm:ms".into(),
-        Cm::MailUnsub => "en:cm:mu".into(),
     }
 }
 
@@ -313,8 +293,6 @@ pub fn parse_cm(s: &str) -> Option<Cm> {
         }
         "ib" => Cm::IntroBtn,
         "im" => Cm::IntroModal,
-        "ms" => Cm::MailSub,
-        "mu" => Cm::MailUnsub,
         _ => return None,
     };
     it.next().is_none().then_some(c)
@@ -428,33 +406,29 @@ mod tests {
     }
 
     #[test]
-    fn long_lists_are_capped_and_mail_bursts_limited() {
+    fn long_lists_are_capped() {
         let l: Vec<String> = (0..50).map(|i| i.to_string()).collect();
         assert_eq!(capped(l.clone(), 60).len(), 50);
         let c = capped(l, 40);
         assert_eq!(c.len(), 41);
         assert!(c[40].contains("10 more"));
-        assert!(mail_admit(0) && mail_admit(1) && !mail_admit(2));
         assert!(!mail_has_content("  ", 0) && mail_has_content("", 1) && mail_has_content("hi", 0));
     }
 
     #[test]
     fn mail_and_boost_text() {
-        let e = serde_json::to_value(mail_embed("Ana", &"x".repeat(5000), Some("https://x.test/f.png"))).unwrap();
-        assert!(e["description"].as_str().unwrap().chars().count() <= 4096);
-        let (_, rows) = mail_panel();
-        assert_eq!(serde_json::to_value(&rows).unwrap()[0]["components"].as_array().unwrap().len(), 2);
+        assert_eq!(mail_ping(&[1, 22]), "<@&1> <@&22> New mail above.");
         assert_eq!(fill_boost("Thanks {user} ({name}) {count} {server}", "<@1>", "Mira", 14, "Home"), "Thanks <@1> (Mira) 14 Home");
         assert!(validate_boost_text("").is_err() && validate_boost_text(&"x".repeat(501)).is_err() && validate_boost_text("hi {user}").is_ok());
     }
 
     #[test]
     fn ids_roundtrip() {
-        for c in [Cm::AnnounceBtn(123456789012345678, 0), Cm::AnnounceModal(5, 6), Cm::IntroBtn, Cm::IntroModal, Cm::MailSub, Cm::MailUnsub] {
+        for c in [Cm::AnnounceBtn(123456789012345678, 0), Cm::AnnounceModal(5, 6), Cm::IntroBtn, Cm::IntroModal] {
             assert_eq!(parse_cm(&cm_id(&c)), Some(c));
             assert!(cm_id(&c).len() <= 100);
         }
-        assert_eq!((parse_cm("en:cm:ab:1"), parse_cm("en:cm:zz"), parse_cm("en:cm:ms:1"), parse_cm("ut:x")), (None, None, None, None));
+        assert_eq!((parse_cm("en:cm:ab:1"), parse_cm("en:cm:zz"), parse_cm("en:cm:ib:1"), parse_cm("ut:x")), (None, None, None, None));
         let m = serde_json::to_value(announce_modal(1, 2)).unwrap();
         assert_eq!(m["components"].as_array().unwrap().len(), 3);
     }

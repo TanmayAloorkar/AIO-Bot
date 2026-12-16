@@ -53,7 +53,6 @@ pub async fn event_handler(
         serenity::FullEvent::ChannelCreate { channel } => quarantine::on_channel_create(ctx, data, channel).await,
         serenity::FullEvent::GuildMemberRemoval { guild_id, user, member_data_if_available } => {
             crate::utility::members::hooks::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await;
-            crate::engage::community::hooks::on_leave(data, user.id).await;
             audit::on_leave(ctx, data, *guild_id, user, member_data_if_available.as_ref()).await
         }
         serenity::FullEvent::VoiceStateUpdate { old, new } => {

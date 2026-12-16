@@ -1,11 +1,11 @@
 //! Engagement › Community interaction: announcements, questions, introductions, starboard, mail list and boost messages.
 
-use super::form::{area, channel_select, chosen, field, int, num, on, picked, picker, row, select, switch, text, text_channels};
+use super::form::{area, channel_select, chosen, field, group, int, num, on, picked, picker, row, select, switch, text, text_channels};
 use super::permissions::pickable_roles;
 use super::roles::{excerpt, table};
 use super::tabbed::{self, Fields, TabbedPage, View};
 use crate::engage::community::commands as cc;
-use crate::engage::community::logic::DAYS;
+use crate::engage::community::logic::{DAYS, MAX_MAIL_ROLES};
 use crate::engage::community::store;
 use crate::invoker::Invoker;
 use crate::web::auth::Staff;
@@ -104,14 +104,16 @@ impl TabbedPage for EngagePage {
                 shown: format!("{}|{:?}|{}|{}", s.star_enabled, s.star_channel, s.star_threshold, s.star_emoji),
                 editable: true,
             },
-            "mail" => {
-                let n = store::subscribers(&state.db, gid).await?.len();
-                View {
-                    html: row("Mail list", "Posts by staff with Manage Messages in the mail channel go to subscribers by direct message, about one a second. Members subscribe with /mail subscribe or the buttons from /mail panel.", Some(&format!("{n} subscriber{}.", if n == 1 { "" } else { "s" })), &(switch("me", "Mail list on", "", s.mail_enabled) + &field("mc", "Mail channel", &channel_select("mc", "mc", &chans, s.mail_channel, "#")))),
-                    shown: format!("{}|{:?}", s.mail_enabled, s.mail_channel),
-                    editable: true,
-                }
-            }
+            "mail" => View {
+                html: row(
+                    "Mail list",
+                    "Mail stays in the mail channel and nobody is sent a direct message. When staff with Manage Messages post there, the bot pings these roles under the post. Meant for supporters, such as Twitch subscribers, Boosters and Ko-fi supporters.",
+                    Some(&format!("{} of {MAX_MAIL_ROLES} ping roles.", s.mail_roles.len())),
+                    &(switch("me", "Mail list on", "", s.mail_enabled) + &field("mc", "Mail channel", &channel_select("mc", "mc", &chans, s.mail_channel, "#")) + &group("mr", "Roles to ping", &picker("mr", &roles, &s.mail_roles, "@"))),
+                ),
+                shown: format!("{}|{:?}|{:?}", s.mail_enabled, s.mail_channel, s.mail_roles),
+                editable: true,
+            },
             _ => View {
                 html: row(
                     "Boost messages",
@@ -195,8 +197,14 @@ impl TabbedPage for EngagePage {
             }
             "mail" => {
                 let (en, ch) = (on(form, "me"), chosen(form, "mc", &chans, s.mail_channel));
-                if en != s.mail_enabled || ch != s.mail_channel {
-                    let _ = cc::mail_setup_core(inv, Some(en), ch).await?;
+                let mr = picked(form, "mr", &roles, &s.mail_roles);
+                let mut old = s.mail_roles.clone();
+                old.sort_unstable();
+                if en != s.mail_enabled || ch != s.mail_channel || mr != old {
+                    let _ = cc::mail_setup_core(inv, Some(en), ch, None, None).await?;
+                    if mr != old {
+                        let _ = cc::mail_roles_core(inv, mr).await?;
+                    }
                     done.push("Mail list settings saved".into());
                 }
             }

@@ -165,7 +165,7 @@ async fn snippet_list(ctx: Context<'_>) -> Result<(), Error> {
     reply::send(ctx, snippet_list_core(&Invoker::from_poise(ctx)?).await?).await
 }
 
-/// Standby mode for sub-staff.
+/// Standby mode for helpers.
 #[poise::command(slash_command, guild_only, subcommands("standby_on", "standby_off", "standby_unblock"))]
 pub async fn standby(_: Context<'_>) -> Result<(), Error> {
     Ok(())
