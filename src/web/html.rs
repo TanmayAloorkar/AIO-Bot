@@ -40,15 +40,16 @@ pub enum NavItem {
     Rewards,
     Giveaways,
     Alerts,
+    Fun,
     Access,
 }
 
 impl NavItem {
     /// Every page, in sidebar order (the phone menu lists them all).
-    const ALL: [NavItem; 18] = [
+    const ALL: [NavItem; 19] = [
         NavItem::Overview, NavItem::ChangeLog, NavItem::Permissions, NavItem::Cases, NavItem::Safety, NavItem::AutoMod, NavItem::Protection,
         NavItem::Staff, NavItem::Members, NavItem::Roles, NavItem::Schedule, NavItem::Community, NavItem::Voice, NavItem::Engage,
-        NavItem::Rewards, NavItem::Giveaways, NavItem::Alerts, NavItem::Access,
+        NavItem::Rewards, NavItem::Giveaways, NavItem::Alerts, NavItem::Fun, NavItem::Access,
     ];
 
     fn href(self) -> &'static str {
@@ -70,6 +71,7 @@ impl NavItem {
             NavItem::Rewards => "/rewards",
             NavItem::Giveaways => "/giveaways",
             NavItem::Alerts => "/alerts",
+            NavItem::Fun => "/fun",
             NavItem::Access => "/access",
         }
     }
@@ -93,6 +95,7 @@ impl NavItem {
             NavItem::Rewards => "Rewards &amp; progression",
             NavItem::Giveaways => "Giveaways",
             NavItem::Alerts => "Social alerts",
+            NavItem::Fun => "Games",
             NavItem::Access => "Dashboard access",
         }
     }
@@ -132,7 +135,7 @@ fn nav(n: NavItem, active: NavItem) -> String {
 pub fn page(shell: &Shell, body: &str) -> String {
     let a = shell.active;
     format!(
-        r#"{head}<a class="skip" href='#main'>Skip to content</a><div class="shell"><aside class="side" aria-label="Dashboard"><div class="brand"><div class="mark">E</div><div><div>Ellyith</div><div class="v">v.{ver} // staff console</div></div></div>{ov}{log}<div class="group cap">Moderation</div>{perms}{modn}<div class="group cap">Utility</div>{util}<div class="group cap">Engagement</div>{engage}{rewards}{giveaways}<div class="group cap">Social</div>{alerts}<div class="group cap">Bot</div>{access}<div class="me"><div class="av" style="background:rgba(255,194,226,.15);color:var(--pink)">{ini}</div><div><div style="font-size:13px">{user}</div><div class="cap" style="font-size:10px">{role}</div></div><form class="inline" method="post" action="/logout" style="margin-left:auto"><input type="hidden" name="csrf" value="{csrf}"><button class="btn ghost" type="submit">Sign out</button></form></div></aside><main class="main" id="main"><details class="mnav"><summary>Menu</summary><nav aria-label="Pages">{menu}</nav></details><div class="top"><div class="crumb">Ellyith // <b>{title}</b></div><div class="switcher"><div class="av" style="background:var(--lav-soft);color:var(--lav)">{gini}</div><span style="font-size:13px">{guild}</span><span class="dot" title="Bot online"></span></div></div>{body}</main></div>{FOOT}"#,
+        r#"{head}<a class="skip" href='#main'>Skip to content</a><div class="shell"><aside class="side" aria-label="Dashboard"><div class="brand"><div class="mark">E</div><div><div>Ellyith</div><div class="v">v.{ver} // staff console</div></div></div>{ov}{log}<div class="group cap">Moderation</div>{perms}{modn}<div class="group cap">Utility</div>{util}<div class="group cap">Engagement</div>{engage}{rewards}{giveaways}<div class="group cap">Social</div>{alerts}<div class="group cap">Fun</div>{fun}<div class="group cap">Bot</div>{access}<div class="me"><div class="av" style="background:rgba(255,194,226,.15);color:var(--pink)">{ini}</div><div><div style="font-size:13px">{user}</div><div class="cap" style="font-size:10px">{role}</div></div><form class="inline" method="post" action="/logout" style="margin-left:auto"><input type="hidden" name="csrf" value="{csrf}"><button class="btn ghost" type="submit">Sign out</button></form></div></aside><main class="main" id="main"><details class="mnav"><summary>Menu</summary><nav aria-label="Pages">{menu}</nav></details><div class="top"><div class="crumb">Ellyith // <b>{title}</b></div><div class="switcher"><div class="av" style="background:var(--lav-soft);color:var(--lav)">{gini}</div><span style="font-size:13px">{guild}</span><span class="dot" title="Bot online"></span></div></div>{body}</main></div>{FOOT}"#,
         head = head(shell.title),
         ver = env!("CARGO_PKG_VERSION"),
         menu = NavItem::ALL.into_iter().map(|n| nav(n, a)).collect::<String>(),
@@ -145,6 +148,7 @@ pub fn page(shell: &Shell, body: &str) -> String {
         rewards = nav(NavItem::Rewards, a),
         giveaways = nav(NavItem::Giveaways, a),
         alerts = nav(NavItem::Alerts, a),
+        fun = nav(NavItem::Fun, a),
         access = nav(NavItem::Access, a),
         ini = initial(shell.user_name),
         user = esc(shell.user_name),
