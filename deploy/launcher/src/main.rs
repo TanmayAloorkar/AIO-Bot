@@ -3,7 +3,7 @@ use std::io::{Error, Result};
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::process::Command;
 
-const URL: &str = "https://github.com/TanmayAloorkar/Ellyith/releases/download/live/aio-bot.tar.gz";
+const URL: &str = "https://github.com/TanmayAloorkar/AIO-Bot/releases/download/live/aio-bot.tar.gz";
 
 fn run(c: &mut Command) -> Result<()> {
     let status = c.status()?;
