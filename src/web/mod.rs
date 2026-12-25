@@ -87,6 +87,7 @@ pub fn router(state: WebState) -> Router {
         .route("/giveaways", get(pages::giveaways::get).post(pages::giveaways::post))
         .route("/alerts", get(pages::alerts::get).post(pages::alerts::post))
         .route("/fun", get(pages::fun::get).post(pages::fun::post))
+        .route("/art", get(pages::art::get).post(pages::art::post))
         .route("/economy", get(pages::economy::get).post(pages::economy::post))
         .route("/access", get(pages::access::get).post(pages::access::post))
         .route("/access/signout-all", post(pages::access::sign_out_everyone))

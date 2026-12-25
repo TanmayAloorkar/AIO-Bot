@@ -1,6 +1,7 @@
 //! The signed-in pages and what they share.
 pub mod access;
 pub mod alerts;
+pub mod art;
 pub mod economy;
 pub mod automod;
 pub mod cases;
