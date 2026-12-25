@@ -37,6 +37,9 @@ pub async fn daily_prune(db: &sqlx::PgPool) {
     if let Err(e) = crate::automod::store::prune_hits(db, Utc::now().date_naive() - chrono::Duration::days(90)).await {
         tracing::warn!("scheduler: pruning automod hit counts failed: {e}");
     }
+    if let Err(e) = crate::art::store::prune(db).await {
+        tracing::warn!("scheduler: pruning art entries failed: {e}");
+    }
     if let Err(e) = crate::gamealerts::store::prune(db).await {
         tracing::warn!("scheduler: pruning game alert history failed: {e}");
     }
@@ -77,6 +80,7 @@ pub async fn run(ctx: serenity::Context, data: Data) {
         crate::fun::hooks::tick(&ctx, &data).await;
         crate::economy::hooks::tick(&ctx, &data).await;
         crate::gamealerts::hooks::tick(&ctx, &data).await;
+        crate::art::hooks::tick(&ctx, &data).await;
         match jobs::due(&data.db, Utc::now()).await {
             Ok(list) => {
                 for job in list {
