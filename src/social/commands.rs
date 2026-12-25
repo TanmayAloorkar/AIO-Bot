@@ -214,11 +214,16 @@ pub async fn setup_core(inv: &Invoker<'_>, bundle: Option<bool>, recaps: Option<
 // ---- Clip submissions ----
 
 /// Members send a Twitch clip; it is posted in the clips channel.
-pub async fn clip_core(inv: &Invoker<'_>, link: &str) -> Result<CreateEmbed, Error> {
+pub async fn clip_core(inv: &Invoker<'_>, link: &str, note: &str) -> Result<CreateEmbed, Error> {
     let s = store::settings(&inv.data.db, gid(inv)).await?;
     let Some(channel) = s.clips_channel.filter(|_| s.clips_enabled) else { return refuse("Clip submissions aren't open right now.") };
     if crate::safety::store::quarantine_get(&inv.data.db, gid(inv), inv.user.id.get() as i64).await.map(|q| q.is_some()).unwrap_or(true) {
         return refuse("You can't submit clips while you're in quarantine.");
+    }
+    let note: String = note.trim().chars().take(200).collect();
+    // The bot posts the note, so a link in it would get past the link filters.
+    if note.contains("://") || note.to_ascii_lowercase().contains("discord.gg") {
+        return refuse("Leave links out of the words. The clip link has its own box.");
     }
     let Some(slug) = logic::clip_slug(link) else { return refuse("That isn't a Twitch clip link. Use a link like https://clips.twitch.tv/…") };
     {
@@ -240,9 +245,12 @@ pub async fn clip_core(inv: &Invoker<'_>, link: &str) -> Result<CreateEmbed, Err
             if c.duration > 0.0 {
                 d.push_str(&format!("\n**Length** {}s", c.duration.round() as i64));
             }
+            if !note.is_empty() {
+                d.push_str(&format!("\n\n{note}"));
+            }
             e.title(format!("🎬 {}", c.title.chars().take(240).collect::<String>())).description(d).image(c.thumbnail_url)
         }
-        None => e.title("🎬 A new clip").description(url.clone()),
+        None => e.title("🎬 A new clip").description(format!("{url}\n{note}")),
     };
     let m = CreateMessage::new().embed(e).components(vec![CreateActionRow::Buttons(vec![CreateButton::new_link(&url).label("Watch the clip")])]).allowed_mentions(CreateAllowedMentions::new());
     if serenity::ChannelId::new(channel as u64).send_message(&inv.ctx.http, m).await.is_err() {
@@ -344,7 +352,7 @@ async fn a_setup(
 #[poise::command(slash_command, guild_only)]
 pub async fn clip(ctx: Context<'_>, #[description = "Link to a Twitch clip"] link: String) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    reply::send(ctx, clip_core(&Invoker::from_poise(ctx)?, &link).await?).await
+    reply::send(ctx, clip_core(&Invoker::from_poise(ctx)?, &link, "").await?).await
 }
 
 #[cfg(test)]

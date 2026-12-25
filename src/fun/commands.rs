@@ -98,6 +98,32 @@ pub async fn trivia_setup_core(inv: &Invoker<'_>, secs: Option<i64>, channel: Op
     Ok(reply::done(Tone::Panel, "🧠 Trivia", &[("Answer time", format!("{} seconds", s.trivia_secs)), ("Runs in", ch(s.trivia_channel, "Any channel"))], None))
 }
 
+/// Posts a question; each member waits a little between starts (slash and panel share the wait).
+pub async fn trivia_start_core(inv: &Invoker<'_>, channel: serenity::ChannelId, cat: Category, diff: Difficulty) -> Result<CreateEmbed, Error> {
+    let me = inv.user.id.get();
+    let wait = {
+        let mut m = TRIVIA_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let map = m.get_or_insert_with(HashMap::new);
+        if map.len() > 500 {
+            map.retain(|_, t| t.elapsed() < TRIVIA_WAIT);
+        }
+        let left = map.get(&me).filter(|t| t.elapsed() < TRIVIA_WAIT).map(|t| (TRIVIA_WAIT - t.elapsed()).as_secs() + 1);
+        if left.is_none() {
+            map.insert(me, Instant::now());
+        }
+        left
+    };
+    if let Some(secs) = wait {
+        return Err(UserError(format!("Wait {secs} more seconds before starting another question.")).into());
+    }
+    let out = hooks::start_trivia(inv.ctx, inv.data, inv.guild_id, channel, cat, diff).await;
+    if out.is_err() {
+        // A question that never started doesn't use up the member's wait.
+        TRIVIA_LAST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&me);
+    }
+    out
+}
+
 pub async fn trivia_top_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let top = store::trivia_top(&inv.data.db, gid(inv), TOP).await?;
     let lines: Vec<String> = top.iter().enumerate().map(|(i, (u, p, c, played))| format!("`{}.` <@{u}> · {p} points · {c} of {played} right", i + 1)).collect();
@@ -155,28 +181,8 @@ pub async fn trivia(_: Context<'_>) -> Result<(), Error> {
 #[poise::command(slash_command, guild_only, rename = "start")]
 async fn t_start(ctx: Context<'_>, #[description = "Topic"] category: Option<Category>, #[description = "How hard"] difficulty: Option<Difficulty>) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
-    let wait = {
-        let mut m = TRIVIA_LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let map = m.get_or_insert_with(HashMap::new);
-        if map.len() > 500 {
-            map.retain(|_, t| t.elapsed() < TRIVIA_WAIT);
-        }
-        let left = map.get(&ctx.author().id.get()).filter(|t| t.elapsed() < TRIVIA_WAIT).map(|t| (TRIVIA_WAIT - t.elapsed()).as_secs() + 1);
-        if left.is_none() {
-            map.insert(ctx.author().id.get(), Instant::now());
-        }
-        left
-    };
-    if let Some(secs) = wait {
-        return reply::send(ctx, reply::refused(&format!("Wait {secs} more seconds before starting another question."), false)).await;
-    }
-    let guild = ctx.guild_id().ok_or_else(|| UserError("This command only works in a server.".into()))?;
-    let out = hooks::start_trivia(ctx.serenity_context(), ctx.data(), guild, ctx.channel_id(), category.unwrap_or(Category::Any), difficulty.unwrap_or(Difficulty::Any)).await;
-    if out.is_err() {
-        // A question that never started doesn't use up the member's wait.
-        TRIVIA_LAST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&ctx.author().id.get());
-    }
-    reply::send(ctx, out?).await
+    let e = trivia_start_core(&Invoker::from_poise(ctx)?, ctx.channel_id(), category.unwrap_or(Category::Any), difficulty.unwrap_or(Difficulty::Any)).await?;
+    reply::send(ctx, e).await
 }
 
 /// The top trivia players.
