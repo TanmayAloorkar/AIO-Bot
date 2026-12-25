@@ -45,7 +45,7 @@ impl TabbedPage for EconomyPage {
                     + &field("et", "Earned by a trivia winner for each point (0 for nothing)", &num("et", "et", s.trivia_per_point.into(), &s.name))
                     + &switch("ep", "Members can pay each other", "", s.pay_enabled);
                 View {
-                    html: row("Currency", "Members earn it from /daily, trivia and activity checks, and spend it in the shop and on slots. It is separate from points, which only staff and events give out.", None, &body),
+                    html: row("Currency", "Members earn it from /coins daily, trivia and activity checks, and spend it in the shop and on slots. It is separate from points, which only staff and events give out.", None, &body),
                     shown: format!("{}|{}|{}|{}|{}|{}|{}|{}", s.name, s.symbol, s.daily_amount, s.daily_bonus, s.daily_max_streak, s.slots_max_bet, s.trivia_per_point, s.pay_enabled),
                     editable: true,
                 }
@@ -74,7 +74,7 @@ impl TabbedPage for EconomyPage {
                     + &field("sr", "Role the buyer gets", &select("sr", "sr", &opts, ""))
                     + &field("ss", "How many can be sold (leave empty for no limit)", &text("ss", "ss", ""));
                 View {
-                    html: row("For sale", "Members buy with /shop buy. Role items give the role at once; other items go to the buyer's inventory, and /use tells the staff to hand it over.", None, &list) + &row("Add an item", "Fill in the name to add it. The shop holds up to 25 items.", None, &add),
+                    html: row("For sale", "Members buy with /shop buy. Role items give the role at once; other items go to the buyer's inventory, and /coins use tells the staff to hand it over.", None, &list) + &row("Add an item", "Fill in the name to add it. The shop holds up to 25 items.", None, &add),
                     shown: format!("{:?}", items.iter().map(|i| (i.id, &i.name, i.price, i.stock)).collect::<Vec<_>>()),
                     editable: true,
                 }
