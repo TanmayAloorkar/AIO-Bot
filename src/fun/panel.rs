@@ -4,7 +4,7 @@
 //! A name that opens a pop-up starts with `m-`, and the pop-up reuses the same id.
 //! Every name outside [`MEMBER`] needs Manage Server (so a name added later is staff-only until listed).
 
-use super::commands as fc;
+use super::commands::{self as fc, coinflip, dice, eight_ball};
 use super::logic::{self, Category, Difficulty};
 use super::store as fs;
 use crate::art::{commands as ac, store as ars};
@@ -749,13 +749,14 @@ async fn submit(inv: &Invoker<'_>, path: &str, v: &[String]) -> Result<CreateEmb
 
 // ---- The command ----
 
-/// Staff: post the Fun & Social panel.
-#[poise::command(slash_command, guild_only, subcommands("fun_panel"), default_member_permissions = "MANAGE_GUILD")]
+/// Magic 8 ball, coin flip, dice and the Fun panel.
+// No default permission: Discord applies it to the whole command, and members use the games. The panel checks for itself.
+#[poise::command(slash_command, guild_only, subcommands("fun_panel", "eight_ball", "coinflip", "dice"))]
 pub async fn fun(_: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Post the Fun & Social panel in a channel.
+/// Staff: post the Fun & Social panel in a channel.
 #[poise::command(slash_command, guild_only, rename = "panel")]
 async fn fun_panel(ctx: Context<'_>, #[description = "Channel to post it in"] #[channel_types("Text", "News")] channel: serenity::GuildChannel) -> Result<(), Error> {
     let inv = Invoker::from_poise(ctx)?;
@@ -829,6 +830,7 @@ mod tests {
 
     #[test]
     fn command_shape() {
-        assert!(fun().parameters.is_empty() && fun().subcommands.len() == 1);
+        assert!(fun().parameters.is_empty() && fun().subcommands.len() == 4);
+        assert!(fun().default_member_permissions.is_empty(), "members use the games under /fun");
     }
 }

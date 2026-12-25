@@ -81,7 +81,7 @@ pub async fn top_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
     let s = store::settings(&inv.data.db, gid(inv)).await?;
     let top = store::top(&inv.data.db, gid(inv), 10).await?;
     let lines: Vec<String> = top.iter().enumerate().map(|(i, (u, b))| format!("`{}.` <@{u}> · {}", i + 1, money(&s, *b))).collect();
-    let intro = lines.is_empty().then_some("Nobody has any yet. Try /daily.");
+    let intro = lines.is_empty().then_some("Nobody has any yet. Try /coins daily.");
     Ok(reply::list(Tone::Panel, &format!("{} Richest members", s.symbol), intro, &[("Top wallets", lines)]))
 }
 
@@ -128,7 +128,7 @@ pub async fn shop_buy_core(inv: &Invoker<'_>, what: &str) -> Result<CreateEmbed,
             return refuse("I couldn't give you that role, so you were not charged.");
         }
     }
-    let how = if item.role_id.is_some() { "The role is yours." } else { "It's in your /inventory. Use it with /use." };
+    let how = if item.role_id.is_some() { "The role is yours." } else { "It's in your /coins inventory. Use it with /coins use." };
     Ok(reply::done(Tone::Panel, "Bought", &[("Item", item.name.clone()), ("Paid", money(&s, item.price)), ("Balance", money(&s, balance))], Some(how)))
 }
 
@@ -142,7 +142,7 @@ pub async fn inventory_core(inv: &Invoker<'_>) -> Result<CreateEmbed, Error> {
 /// Uses up one item and tells the staff, who hand over whatever it is.
 pub async fn use_core(inv: &Invoker<'_>, what: &str) -> Result<CreateEmbed, Error> {
     ensure_free(inv).await?;
-    let Some(item) = store::find_item(&inv.data.db, gid(inv), what).await? else { return refuse("There's no item with that name. See /inventory.") };
+    let Some(item) = store::find_item(&inv.data.db, gid(inv), what).await? else { return refuse("There's no item with that name. See /coins inventory.") };
     if !store::use_item(&inv.data.db, gid(inv), uid(inv), item.id).await? {
         return refuse("You don't have that item.");
     }
@@ -277,34 +277,40 @@ pub async fn check_start_core(inv: &Invoker<'_>, channel: i64, reward: i64, minu
 
 // ---- Slash commands ----
 
+/// Your coins: balance, daily reward, paying, slots and what you own.
+#[poise::command(slash_command, guild_only, subcommands("balance", "daily", "pay", "richest", "slots", "inventory", "use_item"))]
+pub async fn coins(_: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
 /// See someone's wallet.
 #[poise::command(slash_command, guild_only)]
-pub async fn balance(ctx: Context<'_>, #[description = "Whose wallet (default: yours)"] member: Option<serenity::User>) -> Result<(), Error> {
+async fn balance(ctx: Context<'_>, #[description = "Whose wallet (default: yours)"] member: Option<serenity::User>) -> Result<(), Error> {
     let who = member.unwrap_or_else(|| ctx.author().clone());
     reply::send(ctx, balance_core(&Invoker::from_poise(ctx)?, &who).await?).await
 }
 
 /// Claim your daily reward.
 #[poise::command(slash_command, guild_only)]
-pub async fn daily(ctx: Context<'_>) -> Result<(), Error> {
+async fn daily(ctx: Context<'_>) -> Result<(), Error> {
     reply::send(ctx, daily_core(&Invoker::from_poise(ctx)?).await?).await
 }
 
 /// Send some of your money to another member.
 #[poise::command(slash_command, guild_only)]
-pub async fn pay(ctx: Context<'_>, #[description = "Who gets it"] member: serenity::User, #[description = "How much"] amount: i64) -> Result<(), Error> {
+async fn pay(ctx: Context<'_>, #[description = "Who gets it"] member: serenity::User, #[description = "How much"] amount: i64) -> Result<(), Error> {
     reply::send(ctx, pay_core(&Invoker::from_poise(ctx)?, &member, amount).await?).await
 }
 
 /// The richest members.
 #[poise::command(slash_command, guild_only)]
-pub async fn richest(ctx: Context<'_>) -> Result<(), Error> {
+async fn richest(ctx: Context<'_>) -> Result<(), Error> {
     reply::send(ctx, top_core(&Invoker::from_poise(ctx)?).await?).await
 }
 
 /// Try the slot machine.
 #[poise::command(slash_command, guild_only)]
-pub async fn slots(ctx: Context<'_>, #[description = "How much to bet"] bet: i64) -> Result<(), Error> {
+async fn slots(ctx: Context<'_>, #[description = "How much to bet"] bet: i64) -> Result<(), Error> {
     let e = slots_core(&Invoker::from_poise(ctx)?, bet).await?;
     ctx.send(poise::CreateReply::default().embed(e).allowed_mentions(serenity::CreateAllowedMentions::new())).await?;
     Ok(())
@@ -350,13 +356,13 @@ async fn s_remove(ctx: Context<'_>, #[description = "Item name, or #number"] ite
 
 /// See what you bought.
 #[poise::command(slash_command, guild_only)]
-pub async fn inventory(ctx: Context<'_>) -> Result<(), Error> {
+async fn inventory(ctx: Context<'_>) -> Result<(), Error> {
     reply::send(ctx, inventory_core(&Invoker::from_poise(ctx)?).await?).await
 }
 
 /// Use up an item; the staff are told to hand it over.
 #[poise::command(slash_command, guild_only, rename = "use")]
-pub async fn use_item(ctx: Context<'_>, #[description = "Item name, or #number"] item: String) -> Result<(), Error> {
+async fn use_item(ctx: Context<'_>, #[description = "Item name, or #number"] item: String) -> Result<(), Error> {
     ctx.defer_ephemeral().await?;
     reply::send(ctx, use_core(&Invoker::from_poise(ctx)?, &item).await?).await
 }
@@ -431,12 +437,13 @@ mod tests {
 
     #[test]
     fn no_command_has_both_options_and_subcommands() {
-        for c in [shop(), economy()] {
+        for c in [coins(), shop(), economy()] {
             assert!(c.parameters.is_empty(), "/{}", c.name);
         }
-        for c in [balance(), daily(), pay(), richest(), slots(), inventory(), use_item(), activitycheck()] {
+        let subs = coins().subcommands;
+        for c in subs.iter().chain([&activitycheck()]) {
             assert!(c.subcommands.is_empty(), "/{}", c.name);
         }
-        assert_eq!(use_item().name, "use");
+        assert!(subs.iter().any(|c| c.name == "use"));
     }
 }
