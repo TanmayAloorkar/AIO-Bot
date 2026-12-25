@@ -1,0 +1,31 @@
+# Builds the Linux program on every push to main and puts it in the "live" release, which the starter on the host downloads.
+name: release
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "migrations/**", "Cargo.toml", "Cargo.lock", ".github/workflows/release.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup target add x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: pip install cargo-zigbuild
+      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
+      - run: tar --mode=755 -czf aio-bot.tar.gz -C target/x86_64-unknown-linux-musl/release aio-bot
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view live >/dev/null 2>&1 || gh release create live --title "Latest build" --notes "Built from main. The host downloads this on every start."
+          gh release upload live aio-bot.tar.gz --clobber
