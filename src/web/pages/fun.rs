@@ -1,6 +1,8 @@
 //! Fun: counting and trivia settings and their leaderboards.
 
-use super::form::{channel_select, chosen, field, int, num, on, row, switch, text_channels};
+use super::form::{channel_select, checked, checks, chosen, field, int, num, on, row, select, switch, text, text_channels};
+use super::permissions::pickable_roles;
+use crate::gamealerts::{commands as gc, logic as gl, store as gs};
 use super::roles::table;
 use super::tabbed::{self, Fields, TabbedPage, View};
 use super::Names;
@@ -22,7 +24,7 @@ impl TabbedPage for FunPage {
     const SUB: &'static str = "Counting, trivia and the small games.";
     const NAV: NavItem = NavItem::Fun;
     const AREA: &'static str = "Fun";
-    const TABS: &'static [(&'static str, &'static str)] = &[("counting", "Counting"), ("trivia", "Trivia")];
+    const TABS: &'static [(&'static str, &'static str)] = &[("counting", "Counting"), ("trivia", "Trivia"), ("gamealerts", "Game alerts")];
 
     async fn view(staff: &Staff, state: &WebState, tab: &'static str, _q: &Fields) -> Result<View, crate::Error> {
         let gid = staff.bot.data.home_guild.get() as i64;
@@ -43,6 +45,25 @@ impl TabbedPage for FunPage {
                 View {
                     html: row("Counting", "Members post the next whole number in the channel. A wrong number starts the count over.", Some(&format!("Now at {}, best run {}.", c.current, c.best)), &body) + &row("Leaderboard", "Most numbers counted.", None, &board),
                     shown: format!("{}|{:?}|{}|{}|{}|{}", s.counting_enabled, s.counting_channel, s.counting_every, s.counting_double, c.current, c.best),
+                    editable: true,
+                }
+            }
+            "gamealerts" => {
+                let g = gs::settings(&state.db, gid).await?;
+                let roles = pickable_roles(staff);
+                let mut opts = vec![(String::new(), "Nobody".to_string())];
+                opts.extend(roles.iter().map(|(id, n)| (id.to_string(), format!("@{n}"))));
+                let kinds: Vec<(&str, &str)> = vec![("game", "Free games"), ("loot", "In-game loot"), ("beta", "Betas and early access")];
+                let chosen_kinds: Vec<String> = gl::kinds_of(&g.kinds).iter().map(|k| k.to_string()).collect();
+                let body = switch("ga", "Game alerts on", "", g.enabled)
+                    + &field("gh", "Channel to post in", &channel_select("gh", "gh", &chans, g.channel, "#"))
+                    + &field("gr", "Role to ping", &select("gr", "gr", &opts, &g.ping_role.map_or(String::new(), |r| r.to_string())))
+                    + &field("gp", "Only these platforms, like steam, epic games (leave empty for all)", &text("gp", "gp", &g.platforms))
+                    + &field("gk", "What to watch", &checks("gk", &kinds, &chosen_kinds));
+                let note = g.last_error.as_deref().map(|e| format!("Last problem: {}", esc(e)));
+                View {
+                    html: row("Free games", "Posts free games, loot and betas from GamerPower, newest first, at most 3 per check. The first check only remembers what is already free, so nothing old is posted. Checked every 30 minutes.", note.as_deref(), &body),
+                    shown: format!("{}|{:?}|{:?}|{}|{}", g.enabled, g.channel, g.ping_role, g.platforms, g.kinds),
                     editable: true,
                 }
             }
@@ -76,6 +97,21 @@ impl TabbedPage for FunPage {
                 if on(form, "crs") {
                     let _ = fc::counting_reset_core(inv).await?;
                     done.push("Counting started over from 1".into());
+                }
+            }
+            "gamealerts" => {
+                let g = gs::settings(&state.db, gid).await?;
+                let roles = pickable_roles(staff);
+                let kinds: Vec<(&str, &str)> = vec![("game", ""), ("loot", ""), ("beta", "")];
+                let want = checked(form, "gk", &kinds).join(", ");
+                let ping = form.get("gr").and_then(|r| r.parse::<i64>().ok()).filter(|r| roles.iter().any(|(id, _)| id == r));
+                let ch = chosen(form, "gh", &chans, g.channel);
+                let platforms = form.get("gp").cloned().unwrap_or_default();
+                let new_platforms = gl::validate_platforms(&platforms)?;
+                let (en, kinds_new) = (on(form, "ga"), gl::validate_kinds(&want)?);
+                if en != g.enabled || ch != g.channel || ping != g.ping_role || new_platforms != g.platforms || kinds_new != g.kinds {
+                    let _ = gc::setup_core(inv, gc::SetupArgs { enabled: Some(en), channel: ch, ping_role: ping, clear_ping: ping.is_none() && g.ping_role.is_some(), platforms: Some(new_platforms), kinds: Some(kinds_new) }).await?;
+                    done.push("Game alerts saved".into());
                 }
             }
             _ => {
